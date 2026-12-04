@@ -727,6 +727,8 @@ export interface CompletePracticeOptions {
   collected?: Record<string, number>;
   /** Send these events instead of what RecordEvent_Client recorded. */
   gameEvents?: string[];
+  /** Quest facts of this run (see ReportQuestFacts), sent signed with the result. */
+  facts?: QuestFact[];
 }
 
 /**
@@ -935,6 +937,12 @@ export interface CampaignLevelsViewModel extends CampaignProgressSummary {
  * A started level attempt. StartCampaignLevel returns and tracks one; CompleteCampaignLevel
  * consumes it.
  */
+/** Optional extras of CompleteCampaignLevel. */
+export interface CompleteCampaignLevelOptions {
+  /** Quest facts of this run (see ReportQuestFacts), sent signed with the result. */
+  facts?: QuestFact[];
+}
+
 export interface CampaignAttemptData {
   AttemptId: string;
   LevelId: string;
@@ -1833,6 +1841,8 @@ export interface CompleteGoalAttemptOptions {
    * leaderboard with GetCommunityGoalStrike.
    */
   strikeData?: string;
+  /** Quest facts of this attempt (see ReportQuestFacts), sent signed with the result. */
+  facts?: QuestFact[];
 }
 
 export interface GoalAttemptResult {
@@ -1957,6 +1967,186 @@ export interface WatchCommunityGoalOptions {
 /** Handle of a running WatchCommunityGoal. */
 export interface CommunityGoalWatch {
   stop(): void;
+}
+
+/* ================= Quests and Loadout ================= */
+
+/** Machine-readable reasons a Quests or Loadout method can fail. Branch on these, never on message text. */
+export enum QuestErrorCode {
+  /** The game has no quests switched on. */
+  QuestsDisabled = 'QuestsDisabled',
+  PlayerNotFound = 'PlayerNotFound',
+  /** ClaimQuest: no quest with this id in the game's quests. */
+  QuestNotFound = 'QuestNotFound',
+  /** ClaimQuest: the quest is not completed in that period (or it pays without a claim). */
+  NotClaimable = 'NotClaimable',
+  /** ReportQuestFacts: the report was not signed with the game's key. */
+  InvalidSignature = 'InvalidSignature',
+  /** Thrown before sending: a fact without a Key, a Value that is not a whole number of 0 or more, too many facts. */
+  InvalidFacts = 'InvalidFacts',
+  /** SetLoadout: the game has no slot with this key. */
+  SlotNotFound = 'SlotNotFound',
+  /** SetLoadout: the item does not go into this slot. */
+  ItemNotAllowed = 'ItemNotAllowed',
+  /** SetLoadout: the player does not own the item. */
+  ItemNotOwned = 'ItemNotOwned',
+  /** The game has no loadout slots. */
+  LoadoutDisabled = 'LoadoutDisabled',
+  /** SetLoadout: the player's items could not be read just now. Try again. */
+  InventoryUnavailable = 'InventoryUnavailable',
+  /** GetLoadouts: more than 100 players in one call. */
+  TooManyPlayers = 'TooManyPlayers',
+  /** Another update of the same player is running. Try again. */
+  Busy = 'Busy',
+  /** A guest called a method that needs a signed-in player. Quests are for signed-in players. */
+  GuestNotAllowed = 'GuestNotAllowed',
+  /** The response carried no recognisable code, or the payload signer could not sign the report (nothing was sent). */
+  Unknown = 'Unknown'
+}
+
+/** Error thrown by the Quests and Loadout methods. `instanceof QuestError` is reliable. */
+export class QuestError extends Error {
+  public readonly Code: QuestErrorCode;
+  /** ReportQuestFacts: the id of the report that failed. Pass it as options.reportId to send it again. */
+  public readonly ReportId: string | null;
+
+  constructor(code: QuestErrorCode, message: string, reportId: string | null = null) {
+    super(message);
+    Object.setPrototypeOf(this, QuestError.prototype);
+    this.name = 'QuestError';
+    this.Code = code;
+    this.ReportId = reportId;
+  }
+}
+
+/**
+ * "rotating": a few quests drawn for each player for every period (today's orders). "list": every quest
+ * at once (career, streaks). "track": quests in order, one tier after another (ranks).
+ */
+export type QuestBoardKind = 'rotating' | 'list' | 'track';
+
+/** "Active": in progress. "Claimable": done, waiting for ClaimQuest. "Claimed": done and paid (or nothing to pay). */
+export type QuestState = 'Active' | 'Claimable' | 'Claimed';
+
+/** Where the rewards of a completion are. "None": the quest pays nothing. "Failed": they could not be delivered. */
+export type QuestDelivery = 'None' | 'Pending' | 'Delivered' | 'Failed';
+
+/** A reward as the game's quests describe it, for display. */
+export interface QuestReward {
+  /** Your own label of the kind of reward, if the quest sets one. */
+  Type: string | null;
+  Amount: number;
+  ItemId: number | null;
+  Name: string | null;
+}
+
+export interface QuestStateView {
+  Id: string;
+  Board: string;
+  Title: string | null;
+  Text: string | null;
+  /** Progress: the metric's value now. It can be past Need; clamp it yourself for a progress bar. */
+  Have: number;
+  Need: number;
+  State: QuestState;
+  /** The period the quest is counted in: "life", a day ("d20261204") or a week ("w20261130"). */
+  Period: string;
+  CompletedAt: string | null;
+  /** True when the player has to claim the rewards with ClaimQuest; otherwise they are paid on completion. */
+  Manual: boolean;
+  Rewards: QuestReward[];
+  /** Your own data of the quest (icon, sort order, ...), exactly as configured. */
+  Data: unknown;
+}
+
+export interface QuestBoard {
+  Key: string;
+  Kind: QuestBoardKind;
+  Title: string | null;
+  /** Rotating boards: the current period. */
+  Period: string | null;
+  /** Rotating boards: when the next picks are drawn (ISO, UTC). */
+  NextResetAt: string | null;
+  /** Track boards: the last completed tier, if any. */
+  CurrentTier: string | null;
+  /** Track boards: the tier being worked on, if any. */
+  NextTier: string | null;
+  Data: unknown;
+  Quests: QuestStateView[];
+}
+
+/** A completion the player has not been shown yet. Show it (a toast), then pass its Id to AckQuests. */
+export interface QuestGrant {
+  Id: string;
+  QuestId: string;
+  Board: string;
+  Period: string;
+  Title: string | null;
+  State: QuestState;
+  CompletedAt: string;
+  Rewards: QuestReward[];
+  Delivery: QuestDelivery;
+}
+
+export interface QuestsState {
+  ServerTime: string;
+  Boards: QuestBoard[];
+  /** Every metric's current value, by metric id. */
+  Metrics: Record<string, number>;
+  NewGrants: QuestGrant[];
+}
+
+export interface QuestClaimResult {
+  Grant: QuestGrant;
+}
+
+/**
+ * Something that happened in the game, reported for quests: one of the facts your quests config
+ * declares (keys start with "game."). Counted at most as often as the config allows per report and
+ * per day; anything else is dropped.
+ */
+export interface QuestFact {
+  Key: string;
+  /** A whole number of 0 or more; 1 when left out. Clamped to the config's MaxValue. */
+  Value?: number;
+  /** Details the config's metrics can filter on. Only the dims the config declares are kept. */
+  Dims?: Record<string, string | number | boolean>;
+}
+
+export interface ReportQuestFactsOptions {
+  /**
+   * The report's id (a GUID). A report with the same id counts once, so pass the id of a failed
+   * report when you send it again. The SDK makes one when you leave it out.
+   */
+  reportId?: string;
+}
+
+export interface QuestFactsResult {
+  /** The report's id, as sent. */
+  ReportId: string;
+  Accepted: number;
+  /** Facts not counted: not declared, over a limit, or already counted. */
+  Dropped: number;
+  /** Ids of the quests this report completed. */
+  Completed: string[];
+}
+
+export interface LoadoutSlot {
+  Slot: string;
+  /** The item worn in the slot; null when nothing is. */
+  ItemId: number | null;
+  /** The items of this slot the player owns. */
+  Owned: number[];
+}
+
+export interface Loadout {
+  Slots: LoadoutSlot[];
+}
+
+export interface PlayerLoadout {
+  UserId: number;
+  /** Worn item by slot key; slots with nothing worn are left out. */
+  Worn: Record<string, number>;
 }
 
 /* ============================================================================================
@@ -2623,7 +2813,9 @@ export enum PayloadKind {
   /** ReportGhostResult. Salt id: the match id, lowercased. */
   Ghost = 4,
   /** CompleteGoalAttempt. Salt id: the attempt id, lowercased. */
-  CommunityGoal = 5
+  CommunityGoal = 5,
+  /** ReportQuestFacts. Salt id: the report id, lowercased. */
+  QuestFact = 6
 }
 
 /** A signed result, as the API expects it: the encrypted payload and its hash. */
@@ -4085,7 +4277,8 @@ export class FunticoSDK {
       Score: wholeScore,
       RunId: runId,
       ...(Object.keys(collected).length > 0 ? { Collected: { ...collected } } : {}),
-      ...(gameEvents.length > 0 ? { GameEvents: [...gameEvents] } : {})
+      ...(gameEvents.length > 0 ? { GameEvents: [...gameEvents] } : {}),
+      ...this.questFactsField(options?.facts)
     });
 
     // Same encrypt-and-sign scheme as EndRoomSP, keyed on the player's UserId instead of a session
@@ -4354,8 +4547,11 @@ export class FunticoSDK {
    *                StartCampaignLevel tracked; with neither, throws CampaignError with Code
    *                NoActiveAttempt before any I/O. Completing a passed attempt never clobbers
    *                a DIFFERENT attempt the SDK is tracking.
+   * @param options.facts Quest facts of this run (see ReportQuestFacts), sent signed with the result.
+   *                Invalid facts throw QuestError with Code InvalidFacts before any I/O.
    */
-  public async CompleteCampaignLevel(metrics: CampaignMetrics, attempt?: CampaignAttemptData): Promise<CampaignCompletionResult> {
+  public async CompleteCampaignLevel(metrics: CampaignMetrics, attempt?: CampaignAttemptData,
+    options: CompleteCampaignLevelOptions = {}): Promise<CampaignCompletionResult> {
     const activeAttempt = attempt ?? this.activeCampaignAttempt;
     if (!activeAttempt) {
       throw new CampaignError(
@@ -4365,6 +4561,7 @@ export class FunticoSDK {
     }
 
     const normalizedMetrics = this.normalizeCampaignMetrics(metrics);
+    const factsField = this.questFactsField(options.facts);
 
     // Same encrypt-and-sign scheme as EndRoomSP, with the attempt id standing in for
     // sessionOrMatchId.
@@ -4372,7 +4569,8 @@ export class FunticoSDK {
       AttemptId: activeAttempt.AttemptId,
       LevelId: activeAttempt.LevelId,
       Metrics: normalizedMetrics,
-      GameEvents: this.currentClientSessionEvents
+      GameEvents: this.currentClientSessionEvents,
+      ...factsField
     });
     const signed = await this.signResult(PayloadKind.Campaign, activeAttempt.AttemptId, plainText);
     if (!signed) {
@@ -5316,9 +5514,11 @@ export class FunticoSDK {
    *                  together with the report and kept with the match; left out when empty. At most
    *                  32 KB in UTF-8: a larger one rejects with `DataTooLarge`, nothing is recorded
    *                  and the match stays open, so report again without it.
+   * @param facts Optional: quest facts of this fight (see ReportQuestFacts), signed with the report.
+   *              Invalid facts throw QuestError with Code InvalidFacts before anything is sent.
    */
   public async ReportGhostResult(matchId: string, outcome: GhostOutcome, fightHash: string | null = null,
-    matchData: string | null = null): Promise<GhostReportResult> {
+    matchData: string | null = null, facts: QuestFact[] | null = null): Promise<GhostReportResult> {
     const headers = this.getAuthHeaders();
     if (!(Object.values(GhostOutcome) as string[]).includes(outcome)) {
       throw new GhostError(GhostErrorCode.InvalidOutcome, `Outcome must be Win, Loss or Draw, got "${outcome}".`);
@@ -5329,7 +5529,8 @@ export class FunticoSDK {
       MatchId: id,
       Outcome: outcome,
       FightHash: fightHash,
-      ...(typeof matchData === 'string' && matchData.length > 0 ? { MatchData: matchData } : {})
+      ...(typeof matchData === 'string' && matchData.length > 0 ? { MatchData: matchData } : {}),
+      ...this.questFactsField(facts)
     });
     const signed = await this.signResult(PayloadKind.Ghost, id, plainText);
     if (!signed) {
@@ -5544,7 +5745,8 @@ export class FunticoSDK {
       ClientDurationSeconds: options.clientDurationSeconds ?? null,
       Metrics: options.metrics ?? null,
       FightHash: options.fightHash ?? null,
-      StrikeData: options.strikeData ?? null
+      StrikeData: options.strikeData ?? null,
+      ...this.questFactsField(options.facts)
     });
     const signed = await this.signResult(PayloadKind.CommunityGoal, id, plainText);
     if (!signed) {
@@ -5770,6 +5972,237 @@ export class FunticoSDK {
     }
 
     throw new CommunityGoalError(code, `${fallback}: ${message}`, nextGoalId, resetsAt);
+  }
+
+  /* ================= Quests and Loadout Methods =================
+   *
+   * Quests are missions your game describes as data in its quests config: daily orders drawn for each
+   * player, career goals, ranks, streaks. Progress comes from what the player does in Funtico modes
+   * (campaign levels, Community Goal strikes, ghost fights, rooms, tournaments, practice) and from facts
+   * your game reports itself (ReportQuestFacts, or `facts` on a campaign, Community Goal, ghost or
+   * practice result). Rewards go to the player's Funtico account when a quest completes, or when the
+   * player claims a manual one. Quests need a signed-in player.
+   *
+   * Loadout is what a player wears: one owned item per slot of the config (a paint, a banner).
+   */
+
+  /**
+   * Every board with the player's quests and progress, every metric's value, and NewGrants: completions
+   * the player has not been shown yet. Show them, then AckQuests their ids.
+   *
+   * Rejects with QuestError: `QuestsDisabled`, `GuestNotAllowed`.
+   */
+  public async GetQuests(): Promise<QuestsState> {
+    const response = await fetch(`${this.apiUri}/Quests`, { headers: this.questAuthHeaders(false) });
+    if (!response.ok) await this.throwQuestError(response, "Failed to fetch quests");
+
+    const wire: QuestsState = await response.json();
+    return {
+      ServerTime: wire.ServerTime,
+      Boards: (wire.Boards ?? []).map(board => ({
+        Key: board.Key, Kind: board.Kind, Title: board.Title ?? null, Period: board.Period ?? null,
+        NextResetAt: board.NextResetAt ?? null, CurrentTier: board.CurrentTier ?? null, NextTier: board.NextTier ?? null,
+        Data: board.Data ?? null,
+        Quests: (board.Quests ?? []).map(quest => ({
+          ...quest, Title: quest.Title ?? null, Text: quest.Text ?? null, CompletedAt: quest.CompletedAt ?? null,
+          Manual: quest.Manual ?? false, Rewards: this.mapQuestRewards(quest.Rewards), Data: quest.Data ?? null
+        }))
+      })),
+      Metrics: wire.Metrics ?? {},
+      NewGrants: (wire.NewGrants ?? []).map(grant => this.mapQuestGrant(grant))
+    };
+  }
+
+  /**
+   * Pays a completed manual quest (State 'Claimable'). Claiming again returns the same grant and pays
+   * nothing more. period: the quest's Period as GetQuests returned it; leave it out for the current one.
+   *
+   * Rejects with QuestError: `QuestNotFound`, `NotClaimable`, `Busy`, `QuestsDisabled`, `GuestNotAllowed`.
+   */
+  public async ClaimQuest(questId: string, period?: string): Promise<QuestClaimResult> {
+    const response = await fetch(`${this.apiUri}/Quests/claim`, {
+      method: "POST",
+      headers: this.questAuthHeaders(true),
+      body: JSON.stringify({ QuestId: questId, ...(period ? { Period: period } : {}) })
+    });
+    if (!response.ok) await this.throwQuestError(response, "Failed to claim the quest");
+    const wire: QuestClaimResult = await response.json();
+    return { Grant: this.mapQuestGrant(wire.Grant) };
+  }
+
+  /** Marks grants as shown (by QuestGrant.Id), so no device of the player shows them again. Returns how many were marked. */
+  public async AckQuests(grantIds: string[]): Promise<number> {
+    if (!Array.isArray(grantIds) || grantIds.length === 0) return 0;
+    const response = await fetch(`${this.apiUri}/Quests/ack`, {
+      method: "POST",
+      headers: this.questAuthHeaders(true),
+      body: JSON.stringify({ Ids: grantIds })
+    });
+    if (!response.ok) await this.throwQuestError(response, "Failed to acknowledge quest grants");
+    const wire: { Acknowledged?: number } = await response.json();
+    return wire.Acknowledged ?? 0;
+  }
+
+  /**
+   * Reports facts of your game that quests count (keys your quests config declares, starting with
+   * "game."), encrypted and signed like other results. Up to 32 facts per report. Facts over the
+   * config's limits are dropped, not refused.    * A report counts once per reportId: after a failure, send
+   * it again with options.reportId set to the error's ReportId (or to an id you made yourself before
+   * the first try).
+   *
+   * Prefer `facts` on the campaign, Community Goal, ghost or practice result when the fact belongs to
+   * that run: it is signed together with the result.
+   *
+   * Rejects with QuestError: `InvalidFacts` (before any I/O), `InvalidSignature`, `QuestsDisabled`,
+   * `Busy`, `GuestNotAllowed`, `Unknown` (the payload signer could not sign: nothing was sent).
+   */
+  public async ReportQuestFacts(facts: QuestFact[], options: ReportQuestFactsOptions = {}): Promise<QuestFactsResult> {
+    const field = this.questFactsField(facts);
+    if (!field.Facts) throw new QuestError(QuestErrorCode.InvalidFacts, "Pass at least one fact.");
+    const headers = this.questAuthHeaders(true);
+
+    const reportId = String(options.reportId ?? this.newIdempotencyKey()).toLowerCase();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(reportId)) {
+      throw new QuestError(QuestErrorCode.InvalidFacts, `reportId must be a GUID, got "${options.reportId}".`);
+    }
+    const plainText = JSON.stringify({ Ref: reportId, Facts: field.Facts });
+    const signed = await this.signResult(PayloadKind.QuestFact, reportId, plainText);
+    if (!signed) {
+      throw new QuestError(QuestErrorCode.Unknown,
+        "Failed to report quest facts: the report could not be signed, so it was not sent. Send it again with the same reportId.", reportId);
+    }
+
+    const response = await fetch(`${this.apiUri}/Quests/fact`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ Ref: reportId, EncryptedData: signed.Data, Hash: signed.Hash })
+    });
+    if (!response.ok) await this.throwQuestError(response, "Failed to report quest facts", reportId);
+    const wire: Partial<QuestFactsResult> = await response.json();
+    return { ReportId: reportId, Accepted: wire.Accepted ?? 0, Dropped: wire.Dropped ?? 0, Completed: wire.Completed ?? [] };
+  }
+
+  /**
+   * The player's slots: what is worn and which items of each slot the player owns. An item the player
+   * no longer owns is taken off.
+   *
+   * Rejects with QuestError: `LoadoutDisabled`, `GuestNotAllowed`.
+   */
+  public async GetLoadout(): Promise<Loadout> {
+    const response = await fetch(`${this.apiUri}/Loadout`, { headers: this.questAuthHeaders(false) });
+    if (!response.ok) await this.throwQuestError(response, "Failed to fetch the loadout");
+    return this.mapLoadout(await response.json());
+  }
+
+  /**
+   * Wears an owned item in a slot, or takes the slot off with itemId null. Returns the whole loadout.
+   *
+   * Rejects with QuestError: `SlotNotFound`, `ItemNotAllowed`, `ItemNotOwned`, `InventoryUnavailable`,
+   * `LoadoutDisabled`, `GuestNotAllowed`.
+   */
+  public async SetLoadout(slot: string, itemId: number | null): Promise<Loadout> {
+    const response = await fetch(`${this.apiUri}/Loadout`, {
+      method: "PUT",
+      headers: this.questAuthHeaders(true),
+      body: JSON.stringify({ Slot: slot, ItemId: itemId })
+    });
+    if (!response.ok) await this.throwQuestError(response, "Failed to change the loadout");
+    return this.mapLoadout(await response.json());
+  }
+
+  /**
+   * What other players wear, by UserId (as the Hall of Fame and leaderboards show them), at most 100
+   * per call. Works before sign-in.
+   *
+   * Rejects with QuestError: `TooManyPlayers`, `LoadoutDisabled`.
+   */
+  public async GetLoadouts(userIds: number[]): Promise<PlayerLoadout[]> {
+    const headers = { ...this.getOptionalAuthHeaders(), "Content-Type": "application/json" };
+    const response = await fetch(`${this.apiUri}/Loadout/players`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ UserIds: userIds ?? [] })
+    });
+    if (!response.ok) await this.throwQuestError(response, "Failed to fetch loadouts");
+    const wire: { Players?: PlayerLoadout[] } = await response.json();
+    return (wire.Players ?? []).map(player => ({ UserId: player.UserId, Worn: player.Worn ?? {} }));
+  }
+
+  /** Quests need a signed-in player; a guest is refused before any I/O. */
+  private questAuthHeaders(includeContentType: boolean): HeadersInit {
+    if (this.isGuest) {
+      throw new QuestError(QuestErrorCode.GuestNotAllowed, "Quests need a signed-in player.");
+    }
+    return this.getAuthHeaders(includeContentType);
+  }
+
+  /**
+   * Checks quest facts and returns the payload field for them: { Facts: [...] }, or {} when there are
+   * none. Throws QuestError InvalidFacts before anything is signed or sent.
+   */
+  private questFactsField(facts: QuestFact[] | null | undefined): { Facts?: QuestFact[] } {
+    if (facts === null || facts === undefined) return {};
+    if (!Array.isArray(facts)) throw new QuestError(QuestErrorCode.InvalidFacts, "facts must be an array.");
+    if (facts.length === 0) return {};
+    if (facts.length > 32) throw new QuestError(QuestErrorCode.InvalidFacts, `At most 32 facts per report, got ${facts.length}.`);
+
+    return {
+      Facts: facts.map((fact, index) => {
+        if (!fact || typeof fact.Key !== 'string' || fact.Key.length === 0 || fact.Key.length > 64) {
+          throw new QuestError(QuestErrorCode.InvalidFacts, `Fact ${index}: Key must be a string of 1-64 characters.`);
+        }
+        if (fact.Value !== undefined && (!Number.isSafeInteger(fact.Value) || fact.Value < 0)) {
+          throw new QuestError(QuestErrorCode.InvalidFacts, `Fact ${index}: Value must be a whole number of 0 or more, got ${fact.Value}.`);
+        }
+        const out: QuestFact = { Key: fact.Key };
+        if (fact.Value !== undefined) out.Value = fact.Value;
+        if (fact.Dims && typeof fact.Dims === 'object') {
+          const dims: Record<string, string | number | boolean> = {};
+          for (const [name, value] of Object.entries(fact.Dims)) {
+            if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+              dims[name] = value;
+            }
+          }
+          if (Object.keys(dims).length > 0) out.Dims = dims;
+        }
+        return out;
+      })
+    };
+  }
+
+  private mapQuestRewards(rewards: QuestReward[] | null | undefined): QuestReward[] {
+    return (rewards ?? []).map(r => ({ Type: r.Type ?? null, Amount: r.Amount ?? 0, ItemId: r.ItemId ?? null, Name: r.Name ?? null }));
+  }
+
+  private mapQuestGrant(wire: QuestGrant): QuestGrant {
+    return { ...wire, Title: wire.Title ?? null, Rewards: this.mapQuestRewards(wire.Rewards), Delivery: wire.Delivery ?? 'None' };
+  }
+
+  private mapLoadout(wire: Loadout): Loadout {
+    return {
+      Slots: (wire?.Slots ?? []).map(slot => ({ Slot: slot.Slot, ItemId: slot.ItemId ?? null, Owned: slot.Owned ?? [] }))
+    };
+  }
+
+  private async throwQuestError(response: Response, fallback: string, reportId: string | null = null): Promise<never> {
+    const text = await response.text();
+    let code = QuestErrorCode.Unknown;
+    let message = text || `HTTP ${response.status}`;
+
+    try {
+      const parsed: { Error?: unknown; Message?: unknown } | null = JSON.parse(text);
+      if (parsed && typeof parsed.Error === 'string' &&
+        (Object.values(QuestErrorCode) as string[]).includes(parsed.Error)) {
+        code = parsed.Error as QuestErrorCode;
+      }
+      if (parsed && typeof parsed.Message === 'string') {
+        message = parsed.Message;
+      }
+    } catch {
+      // Not a JSON body - keep the raw text under the Unknown code.
+    }
+
+    throw new QuestError(code, `${fallback}: ${message}`, reportId);
   }
 
   /* ================= Dedicated Server Session Methods =================

@@ -16,9 +16,10 @@ For installation and a quick-start integration walkthrough, see [README.md](./RE
 8. [Inventory Methods](#inventory-methods)
 9. [Ghost Matchmaking Methods](#ghost-matchmaking-methods)
 10. [Community Goal Methods](#community-goal-methods)
-11. [Client Session Methods (Reconnection)](#client-session-methods-reconnection)
-12. [Phaser Plugin Integration](#phaser-plugin-integration)
-13. [Utilities & Types](#utilities--types)
+11. [Quests and Loadout Methods](#quests-and-loadout-methods)
+12. [Client Session Methods (Reconnection)](#client-session-methods-reconnection)
+13. [Phaser Plugin Integration](#phaser-plugin-integration)
+14. [Utilities & Types](#utilities--types)
 
 ---
 
@@ -126,7 +127,8 @@ export enum PayloadKind {
   Tournament = 2,
   Campaign = 3,
   Ghost = 4,
-  CommunityGoal = 5
+  CommunityGoal = 5,
+  QuestFact = 6
 }
 ```
 
@@ -145,6 +147,7 @@ export enum PayloadKind {
 | `CompleteCampaignLevel` | `Sign` | `Campaign` | the attempt's `AttemptId` |
 | `ReportGhostResult` | `Sign` | `Ghost` | `matchId`, lowercased |
 | `CompleteGoalAttempt` | `Sign` | `CommunityGoal` | the attempt's `AttemptId`, lowercased |
+| `ReportQuestFacts` | `Sign` | `QuestFact` | the report id, lowercased |
 | `CreateSession_Client`, `UpdateSession_Client` | `EncryptSession` | | the player's `UserId`, as a decimal string |
 | `ReconnectToUnfinishedSession_Client` | `DecryptSession` | | the player's `UserId`, as a decimal string |
 
@@ -1960,6 +1963,7 @@ public async CompletePractice(score: number, options: CompletePracticeOptions = 
 - `score` - The run's final score. Fractional values are truncated toward zero (e.g. `47.9` is submitted as `47`). The result must fit a 32-bit integer (`-2147483648` to `2147483647`): `NaN`, `Infinity`, a value that is not a number, or one out of that range throws an `Error` before anything is sent.
 - `options.collected` - Optional: counts to send instead of what `RecordCollected_Client` recorded, by reward key.
 - `options.gameEvents` - Optional: events to send instead of what `RecordEvent_Client` recorded.
+- `options.facts` - Optional: quest facts of this run (see `ReportQuestFacts`), sent signed with the result.
 
 **Returns:** `Promise<boolean>` - Resolves `true` once the result is recorded. Rejects with an `Error` carrying the server's message when the result is refused, and with the `fetch` error on a network failure.
 
@@ -2480,12 +2484,13 @@ Ends a campaign run: validates and normalizes the metrics, encrypts and signs th
 
 **Signature:**
 ```typescript
-public async CompleteCampaignLevel(metrics: CampaignMetrics, attempt?: CampaignAttemptData): Promise<CampaignCompletionResult>
+public async CompleteCampaignLevel(metrics: CampaignMetrics, attempt?: CampaignAttemptData, options: CompleteCampaignLevelOptions = {}): Promise<CampaignCompletionResult>
 ```
 
 **Parameters:**
 - `metrics` - Flat `name -> value` map of the run's results (`CampaignMetrics`). 1-32 entries; names 1-64 characters; values finite numbers or booleans. Booleans are sent as `1`/`0`; **fractional numbers pass through untruncated** (unlike `EndRoomSP`'s `score`, which the SDK truncates to an integer before sending). A violation throws `CampaignError` with `Code: InvalidMetrics` before anything is sent.
 - `attempt` - Optional attempt to submit against, e.g. one you persisted yourself across a reload. Omit it to use the attempt tracked by `StartCampaignLevel`. With neither, the method throws `CampaignError` with `Code: NoActiveAttempt` before any I/O. Completing an explicitly passed attempt never clobbers a **different** attempt the SDK is tracking — tracking is cleared only when it is the same attempt.
+- `options.facts` - Optional: quest facts of this run (see `ReportQuestFacts`), sent signed with the result. Invalid facts throw `QuestError` with `Code: InvalidFacts` before anything is sent.
 
 **Returns:** `Promise<CampaignCompletionResult>` - The graded outcome. **A loss is a normal resolution** — `IsWin: false, Stars: 0` on a `200` — so render the defeat screen from this same object; only validation and state failures reject.
 
@@ -3176,7 +3181,8 @@ public async ReportGhostResult(
   matchId: string,
   outcome: GhostOutcome,
   fightHash: string | null = null,
-  matchData: string | null = null
+  matchData: string | null = null,
+  facts: QuestFact[] | null = null
 ): Promise<GhostReportResult>
 ```
 
@@ -3185,6 +3191,7 @@ public async ReportGhostResult(
 - `outcome` - `GhostOutcome.Win`, `GhostOutcome.Loss` or `GhostOutcome.Draw`, from the player's point of view.
 - `fightHash` - Optional: your game's hash of the fight (up to 128 characters), kept with the match for a later replay check.
 - `matchData` - Optional: your evidence for a later check of this fight, in your own format (for example your run's log up to and including this fight). It is signed together with the report and kept with the match; an empty string is the same as none. At most 32 KB in UTF-8: a larger one rejects with `DataTooLarge`, nothing is recorded and the match stays open, so report again without it.
+- `facts` - Optional: quest facts of this fight (see `ReportQuestFacts`), signed with the report. Invalid facts throw `QuestError` with `Code: InvalidFacts` before anything is sent.
 
 **Returns:** `GhostReportResult` with `MatchId`, `Outcome`, `PlayerRatingBefore`, `PlayerRatingAfter`, `OpponentRatingBefore`, `OpponentRatingAfter`, `Run` and `CarryWon` (`GhostCarry | null`: the opponent's carried reward when this fight counted as a win; the same on a repeated report). When this fight ended the run, `Run.Rewards` lists everything the run paid: the carried rewards and the run's reward steps, each `Queued` (on its way; `Delayed` when asked to be sent later), `Delivered`, `Empty`, `Refused` or `Failed`.
 
@@ -3463,6 +3470,7 @@ public async CompleteGoalAttempt(attempt: Pick<GoalAttempt, 'AttemptId' | 'GoalI
 - `contribution` - A whole number of 0 or more. Anything else is rejected with `InvalidContribution` before a request is made.
 - `options.clientDurationSeconds`, `options.metrics` (up to 16 numbers), `options.fightHash` - Optional, for analytics and later checks.
 - `options.strikeData` - Optional, up to 16 KB in UTF-8: your own data of the strike, for example the build and what a replay needs. It travels signed with the result. The one of each player's best strike is kept and can be read back from the leaderboard with `GetCommunityGoalStrike`. Too long: `DataTooLarge`, nothing counted and the attempt stays open, so send it again without it.
+- `options.facts` - Optional: quest facts of this attempt (see `ReportQuestFacts`), sent signed with the result.
 
 **Returns:** `GoalAttemptResult`: `Reported`, `Accepted` (what counted), `Capped`, `ValueBefore`, `ValueAfter`, `TargetValue`, `MilestonesCrossed` (milestones this contribution carried the goal past), `GoalStatus`, `GoalClosed`, `ClosedByMe` (this contribution reached the target), `NextGoalId`, `Score`, `ScoreImproved`, `Best` (the player's best strike on this goal, this one included), `IsNewBest` (this contribution beat every earlier one of the player on this goal; the same on a replay), `Place`, `AttemptsLeftToday`, `PaidAttemptsLeftToday`, `ResetsAt`, `Replayed` and `Rewards` (`RecentReward[]`: what a completed paid attempt paid on top of its contribution, such as a chest, each with its delivery status; empty for a free attempt; the same on a repeated completion. A chest arrives as a platform box, so show it by `Key`: its `Items` stay empty). A paid attempt that expires unfinished pays none of them.
 
@@ -3554,6 +3562,137 @@ The error every Community Goal method rejects with. Besides `Code` it carries `N
 - `PaymentPending` - Paid attempt: the payment is not confirmed yet. Call `StartGoalAttempt` again: it never charges twice.
 - `ReloginRequired` - The player's Funtico session belongs to another game or has expired. Signing in to this game again fixes it.
 - `Unknown` - The response carried no recognisable code, or your `payloadSigner` could not sign the result, so nothing was sent.
+
+---
+
+## Quests and Loadout Methods
+
+Quests are missions your game describes as data in its quests config: daily orders drawn for each player, career goals, ranks, streaks. The SDK reads them and shows progress; it never counts anything itself. Progress comes from:
+
+- what the player does in Funtico modes: campaign levels, Community Goal strikes and final places, ghost fights, room, tournament and practice runs, tournament final places;
+- facts your game reports itself: `ReportQuestFacts`, or `facts` on a campaign, Community Goal, ghost or practice result. Only the facts your quests config declares count (their keys start with `game.`), at most as often as the config allows per report and per day.
+
+Rewards go to the player's Funtico account when a quest completes, or when the player claims a manual one with `ClaimQuest`. Quests need a signed-in player: a guest gets `QuestError` with `Code: GuestNotAllowed` before any request.
+
+Loadout is what a player wears: one owned item per slot of the config (a paint, a banner). Owning an item is the player's Funtico inventory; the loadout only says which one is worn.
+
+### `GetQuests`
+
+Every board with the player's quests and progress, every metric's value, and `NewGrants`: completions the player has not been shown yet.
+
+**Signature:**
+```typescript
+public async GetQuests(): Promise<QuestsState>
+```
+
+**Returns:** `QuestsState`:
+- `ServerTime` - The server's clock (ISO, UTC). Count down to `NextResetAt` from it, not from the device clock.
+- `Boards` - `QuestBoard[]`: `Key`, `Kind` (`'rotating'`: a few quests drawn for each player every period; `'list'`: all at once; `'track'`: tiers in order), `Title`, `Period` and `NextResetAt` (rotating boards), `CurrentTier` and `NextTier` (track boards), `Data` (your own data, as configured) and `Quests`.
+- Each quest (`QuestStateView`): `Id`, `Board`, `Title`, `Text`, `Have`, `Need`, `State` (`'Active'`, `'Claimable'`, `'Claimed'`), `Period` (`'life'`, a day `d20261204` or a week `w20261130`), `CompletedAt`, `Manual` (claimed with `ClaimQuest`), `Rewards` (`QuestReward[]` for display: `Type`, `Amount`, `ItemId`, `Name`) and `Data`. `Have` can be past `Need`: clamp it for a progress bar.
+- `Metrics` - Every metric's value by id, for your own UI (a rank screen, a career page).
+- `NewGrants` - `QuestGrant[]`: `Id`, `QuestId`, `Board`, `Period`, `Title`, `State`, `CompletedAt`, `Rewards` and `Delivery` (`'None'`, `'Pending'`, `'Delivered'`, `'Failed'`). Show them, then pass their ids to `AckQuests` so no device shows them again.
+
+Call it when the quests screen opens and after a run. The first call for a player also counts their earlier play, without toasts.
+
+**Usage:**
+```typescript
+import { FunticoSDK, QuestError, QuestErrorCode } from './sdk/FunticoPhaserSDK';
+
+try {
+  const quests = await FunticoSDK.Instance.GetQuests();
+  const daily = quests.Boards.find(b => b.Key === 'daily');
+  daily?.Quests.forEach(q => this.addOrder(q.Title, Math.min(q.Have, q.Need), q.Need, q.State));
+
+  for (const grant of quests.NewGrants) this.toast(`${grant.Title} complete!`);
+  await FunticoSDK.Instance.AckQuests(quests.NewGrants.map(g => g.Id));
+} catch (e) {
+  if (e instanceof QuestError && e.Code === QuestErrorCode.QuestsDisabled) this.hideQuestsButton();
+  else throw e;
+}
+```
+
+### `ClaimQuest`
+
+Pays a completed manual quest (`State: 'Claimable'`). Claiming again returns the same grant and pays nothing more.
+
+**Signature:**
+```typescript
+public async ClaimQuest(questId: string, period?: string): Promise<QuestClaimResult>
+```
+
+**Parameters:**
+- `questId` - The quest's `Id`.
+- `period` - Optional: the quest's `Period` from `GetQuests`. Leave it out for the current one.
+
+**Returns:** `{ Grant: QuestGrant }`. Rejects with `QuestNotFound`, `NotClaimable` or `Busy`.
+
+### `AckQuests`
+
+Marks grants as shown, by `QuestGrant.Id`. Returns how many were marked. An empty list makes no request.
+
+```typescript
+public async AckQuests(grantIds: string[]): Promise<number>
+```
+
+### `ReportQuestFacts`
+
+Reports facts of your game that quests count, encrypted and signed like other results (`payloadSigner` kind `QuestFact`, salted with the report id).
+
+**Signature:**
+```typescript
+public async ReportQuestFacts(facts: QuestFact[], options: ReportQuestFactsOptions = {}): Promise<QuestFactsResult>
+```
+
+**Parameters:**
+- `facts` - 1 to 32 `QuestFact`: `Key` (one your quests config declares), `Value` (a whole number of 0 or more, 1 when left out; the config caps it) and `Dims` (details your metrics filter on: strings, numbers and booleans; only the dims the config declares are kept). Anything else throws `QuestError` with `Code: InvalidFacts` before a request is made.
+- `options.reportId` - Optional: the report's id (a GUID). A report counts once per id: after a failure, send it again with the failed error's `ReportId`. The SDK makes one when you leave it out.
+
+**Returns:** `QuestFactsResult`: `ReportId`, `Accepted`, `Dropped` (not declared, over a limit, or already counted) and `Completed` (ids of the quests this report completed).
+
+When the fact belongs to a run, send it with the run's result instead: `facts` in `CompletePractice` and `CompleteGoalAttempt` options, `CompleteCampaignLevel`'s third argument `{ facts }`, or `ReportGhostResult`'s fifth argument. It is then signed together with the result, and it counts when the result is accepted.
+
+A modified client can report any fact it likes, within the config's limits. Keep the rewards that matter on facts the server knows (the Funtico modes above).
+
+**Usage:**
+```typescript
+const result = await FunticoSDK.Instance.ReportQuestFacts([
+  { Key: 'game.boss_no_damage' },
+  { Key: 'game.modules_fitted', Value: 3, Dims: { slot: 'weapon' } },
+]);
+if (result.Completed.length > 0) this.refreshQuests();
+
+// Or with a run's result:
+await FunticoSDK.Instance.CompleteCampaignLevel(metrics, undefined, { facts: [{ Key: 'game.boss_no_damage' }] });
+```
+
+### `GetLoadout` / `SetLoadout` / `GetLoadouts`
+
+```typescript
+public async GetLoadout(): Promise<Loadout>
+public async SetLoadout(slot: string, itemId: number | null): Promise<Loadout>
+public async GetLoadouts(userIds: number[]): Promise<PlayerLoadout[]>
+```
+
+- `GetLoadout` - The player's slots (`LoadoutSlot`: `Slot`, `ItemId` worn or `null`, `Owned`: the items of this slot the player owns). An item the player no longer owns is taken off.
+- `SetLoadout` - Wears an owned item in a slot, or takes the slot off with `null`. Returns the whole loadout. Rejects with `SlotNotFound`, `ItemNotAllowed` (the item does not go into that slot), `ItemNotOwned` or `InventoryUnavailable` (try again).
+- `GetLoadouts` - What other players wear, by `UserId` as the Hall of Fame and leaderboards show them, at most 100 per call (`TooManyPlayers`). `Worn` maps slot key to item id; empty slots are left out. Works before sign-in.
+
+### `QuestError`
+
+The error every Quests and Loadout method rejects with. Besides `Code` it carries `ReportId` (`ReportQuestFacts` only, else `null`).
+
+**QuestErrorCode Values:**
+- `QuestsDisabled` - The game has no quests switched on.
+- `PlayerNotFound` - The player is not known to the game.
+- `QuestNotFound` - No quest with this id.
+- `NotClaimable` - The quest is not completed in that period, or it pays without a claim.
+- `InvalidSignature` - The report could not be verified. Check your game's private key.
+- `InvalidFacts` - Thrown before sending: a fact without a `Key`, a `Value` that is not a whole number of 0 or more, more than 32 facts, or a `reportId` that is not a GUID.
+- `SlotNotFound`, `ItemNotAllowed`, `ItemNotOwned`, `InventoryUnavailable`, `LoadoutDisabled` - Loadout, see above.
+- `TooManyPlayers` - More than 100 players in one `GetLoadouts`.
+- `Busy` - Another update of the same player is running. Try again.
+- `GuestNotAllowed` - A guest called a method that needs a signed-in player.
+- `Unknown` - The response carried no recognisable code, or your `payloadSigner` could not sign the report, so nothing was sent.
 
 ---
 
