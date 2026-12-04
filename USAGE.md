@@ -2561,6 +2561,12 @@ export class CampaignError extends Error {
 - `InvalidSignature` - The encrypted payload failed server-side verification. Almost always a wrong `privateGameKey`.
 - `InvalidMetrics` - The metrics violate the contract. Thrown client-side before any I/O when the SDK can see the violation itself; the same code arrives from the server for violations only it can detect.
 - `CompletionTooFast` - The run finished faster than the level's `MinDurationSeconds` allows. The server abandons the attempt when rejecting it, so the SDK clears its tracked attempt on this code too — start a new attempt.
+- `GuestModeDisabled` - Guest campaign: the game does not offer the campaign without an account.
+- `GuestNotFound` - Guest campaign: the stored guest is unknown. The SDK forgets it.
+- `GuestAlreadyClaimed` - Guest campaign: the guest's progress was already moved to an account. The SDK forgets it.
+- `SignInRequired` - Guest campaign: the level is past the guest limit; ask the player to sign in.
+- `TooManyGuests` - Guest campaign: too many new guests from this network; try again later.
+- `GuestNotAllowed` - Guest campaign: the call needs a signed-in player.
 - `Unknown` - The response carried no recognisable code (an unparsable body, or an identifier newer than this SDK), or your `payloadSigner` could not sign the result, so nothing was sent. The attempt stays tracked in both cases.
 
 `instanceof CampaignError` is reliable — the constructor restores the prototype chain explicitly — and `error.name` is `'CampaignError'`.
@@ -2588,6 +2594,81 @@ try {
   }
 }
 ```
+
+### Guest campaign (play without an account)
+
+A game can let players start the campaign before they have a Funtico account, and keep that progress when they sign up or sign in later. Guest play is switched on per game (ask Funtico to enable it); it can be limited to the first N levels.
+
+How it works:
+- `StartGuestCampaign()` gives this device a guest and signs the SDK in as that guest. `GetCampaignLevels`, `StartCampaignLevel` and `CompleteCampaignLevel` then work exactly as for a player. Other features (rooms, tournaments, inventory, …) need a signed-in player and reject while the SDK is a guest.
+- The guest is remembered in `guestStorage` (`localStorage` by default). Progress therefore stays with this device and browser: another device, another browser or cleared site data starts a new guest.
+- Rewards a guest earns are **not** paid while it is a guest. `CompleteCampaignLevel` still returns the level's `Rewards` on the first win, with `RewardsGranted: false`; show them as "sign in to collect".
+- After the player signs in, `ClaimGuestCampaign()` moves the progress into the account. For each level the better result is kept, and the guest's earned rewards are paid to the account (rewards the account already received for a level are not paid twice). A guest can be claimed once.
+
+**Typical flow:**
+```typescript
+// Menu, nobody signed in
+const guestCfg = await this.funtico.sdk.GetGuestCampaignConfig();
+if (guestCfg.Enabled) showPlayWithoutAccountButton();
+
+// "Play without an account"
+const session = await this.funtico.sdk.StartGuestCampaign();
+const campaign = await this.funtico.sdk.GetCampaignLevels(false);   // the guest's own progress
+
+// ... later the player signs in (Initialize with userToken, or Authentication)
+const moved = await this.funtico.sdk.ClaimGuestCampaign();          // null when this device has no guest
+if (moved?.Claimed) showToast(`Progress saved: ${moved.CompletedLevels} levels, ${moved.RewardsQueued} rewards on the way`);
+```
+
+#### `GetGuestCampaignConfig`
+```typescript
+GetGuestCampaignConfig(): Promise<GuestCampaignConfig>   // { Enabled: boolean, MaxLevels: number | null }
+```
+Needs no sign-in. `MaxLevels` null means guests may play the whole campaign.
+
+#### `StartGuestCampaign`
+```typescript
+StartGuestCampaign(): Promise<GuestCampaignSession>   // { GuestId, Created, MaxLevels, ExpiresAt }
+```
+Resumes this device's guest, or creates one (`Created: true`). A stored guest that is no longer valid (already claimed, or unknown) is forgotten and replaced by a new one automatically. Call it again after `ExpiresAt` to continue. Throws a plain `Error` when a player is already signed in. Rejects with `CampaignError`:
+- `GuestModeDisabled` - the game does not offer the campaign without an account.
+- `TooManyGuests` - too many new guests from this network recently; try again later.
+
+While playing as a guest, `StartCampaignLevel` rejects with `SignInRequired` for levels past `MaxLevels`; `GetCampaignLevels` shows those levels as `Locked`.
+
+#### `IsGuest`
+```typescript
+IsGuest(): boolean
+```
+True while the SDK plays as a guest. Signing a player in (`Authentication`) ends guest play and drops the cached level list.
+
+#### `HasGuestCampaignProgress`
+```typescript
+HasGuestCampaignProgress(): boolean
+```
+True when this device has a guest that can still be claimed. Use it to offer "keep your progress" around sign-in.
+
+#### `ClaimGuestCampaign`
+```typescript
+ClaimGuestCampaign(): Promise<GuestCampaignClaimResult | null>
+// { Claimed, LevelsAdded, LevelsImproved, RewardsQueued, CompletedLevels, TotalStarsEarned }
+```
+Call it with a signed-in player (throws a plain `Error` otherwise). Resolves `null` when the device has no guest, or when the guest is already claimed or unknown (the device forgets it in those cases). On other failures (network, server error) it rejects and the guest is kept, so you can retry. `Claimed: false` means this account had already claimed this guest. The cached level list is dropped, so the next `GetCampaignLevels` shows the merged progress.
+
+#### `ForgetGuestCampaign`
+```typescript
+ForgetGuestCampaign(): void
+```
+Drops this device's guest without claiming it ("start over"). Its progress can no longer be reached.
+
+#### Guest storage
+```typescript
+await this.funtico.sdk.Initialize({
+  /* ...keys... */
+  guestStorage: myStore,   // any { getItem, setItem, removeItem } (synchronous); default: localStorage
+});
+```
+Without a working `localStorage` (some private modes, sandboxed frames) and without `guestStorage`, the guest lasts only until the page closes.
 
 ---
 

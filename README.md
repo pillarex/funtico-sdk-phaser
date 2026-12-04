@@ -502,6 +502,16 @@ const result = await this.funtico.completeCampaignLevel({   // submit + broadcas
 
 > A successful completion drops the SDK's cached level list automatically — call `GetCampaignLevels` (or `refreshCampaign`) afterwards to render the unlock cascade.
 
+### Step 7 — Let players start without an account (optional)
+```typescript
+if ((await this.funtico.sdk.GetGuestCampaignConfig()).Enabled) {
+  await this.funtico.sdk.StartGuestCampaign();        // the Campaign methods now play as this device's guest
+}
+// after the player signs in:
+await this.funtico.sdk.ClaimGuestCampaign();          // moves the guest progress and its rewards into the account
+```
+> Guest progress stays on this device. See "Guest campaign" in USAGE.md.
+
 ---
 
 ## 8. Session Reconnection & Progress Saving
