@@ -5688,7 +5688,8 @@ export class FunticoSDK {
   /** X-User-Key always; the player's token only when signed in (Community Goal reads work before sign-in). */
   private getOptionalAuthHeaders(): Record<string, string> {
     const headers: Record<string, string> = { "X-User-Key": this.config.publicGameKey };
-    if (this.jwtToken) {
+    // A guest token is for the campaign only; these reads work without sign-in, so a guest reads them anonymously.
+    if (this.jwtToken && !this.isGuest) {
       headers["Authorization"] = `Bearer ${this.jwtToken}`;
     }
     return headers;
