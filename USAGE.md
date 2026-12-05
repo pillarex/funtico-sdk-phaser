@@ -3270,7 +3270,7 @@ public async GetGhostLeaderboard(pool: string, page = 1, limit = 20, partition: 
 - `page`, `limit` - Paging, `limit` up to 100.
 - `partition` - A past season (for example `"s1"`). Default: the current season.
 
-**Returns:** `GhostLeaderboard` with `Pool`, `Partition`, `Items`, `Me`, `MinFights` (own fights needed to be ranked), `Page`, `Limit` and `HasMore`. Each `GhostLeaderboardEntry` has `Place` (trophies, then wins, high to low; 0 for a `Me` row not ranked yet), `Name`, `AvatarUrl`, `Trophies` (show this one), `Rating` (matchmaking, not for display), `Wins`, `Losses`, `Draws` (the player's own fights), `GhostWins`, `GhostLosses`, `GhostDraws` (fights against the player's ghosts) and `IsMe`. `Me` is the player's own row with its place even when it is not on the requested page, and `null` until the player has fought this season.
+**Returns:** `GhostLeaderboard` with `Pool`, `Partition`, `Items`, `Me`, `MinFights` (own fights needed to be ranked), `Page`, `Limit` and `HasMore`. Each `GhostLeaderboardEntry` has `Place` (trophies, then wins, high to low; 0 for a `Me` row not ranked yet), `UserId` (pass the page's ids to [`GetLoadouts`](#getloadout--setloadout--clearloadout--getloadouts--getcosmeticcatalog) to show what each player wears), `Name`, `AvatarUrl`, `Trophies` (show this one), `Rating` (matchmaking, not for display), `Wins`, `Losses`, `Draws` (the player's own fights), `GhostWins`, `GhostLosses`, `GhostDraws` (fights against the player's ghosts) and `IsMe`. `Me` is the player's own row with its place even when it is not on the requested page, and `null` until the player has fought this season.
 
 **Usage:**
 ```typescript
@@ -3498,7 +3498,7 @@ Contributors of a goal ranked by score, the player's own row and the rows around
 public async GetCommunityGoalLeaderboard(goalId: string, page = 1, limit = 20): Promise<CommunityGoalLeaderboard>
 ```
 
-**Returns:** `CommunityGoalLeaderboard` with `GoalId`, `Items`, `Me`, `Around` (up to two rows above and below the player, the player included), `Total`, `Page`, `Limit` and `HasMore`. Each entry has `Place`, `Name`, `AvatarUrl`, `Score`, `Contributed`, `Best` (best strike), `BestStrikeId` (that strike, for `GetCommunityGoalStrike`; `null` when there is none to show), `Attempts` and `IsMe`. `limit` goes up to 100.
+**Returns:** `CommunityGoalLeaderboard` with `GoalId`, `Items`, `Me`, `Around` (up to two rows above and below the player, the player included), `Total`, `Page`, `Limit` and `HasMore`. Each entry has `Place`, `UserId` (the player's UserId for [`GetLoadouts`](#getloadout--setloadout--clearloadout--getloadouts--getcosmeticcatalog)), `Name`, `AvatarUrl`, `Score`, `Contributed`, `Best` (best strike), `BestStrikeId` (that strike, for `GetCommunityGoalStrike`; `null` when there is none to show), `Attempts` and `IsMe`. `limit` goes up to 100.
 
 ---
 
@@ -3682,7 +3682,7 @@ public async GetCosmeticCatalog(): Promise<CosmeticCatalog>
 - `GetLoadout` - The player's slots (`LoadoutSlot`: `Slot`, `ItemId` the platform item worn or `null`, `Owned` the items of this slot the player owns, `Code` the cosmetic worn or `null`, `OwnedCodes` the cosmetic codes of this slot the player owns and can wear) and `Cosmetics`: every owned cosmetic (`OwnedCosmetic`: `Code`, `Slot`, `Source` (`'quest'`, `'reward_table'`, `'admin'`, `'migration'`), `SourceRef` (the quest id for `'quest'`, else `null`) and `GrantedAt`), e.g. to show "Earned: Pathfinder" on a tile. Something the player no longer owns is taken off. Turn your cosmetics screens on only when `GetLoadout` succeeds: `LoadoutDisabled` means the game has no loadout on this environment.
 - `SetLoadout` - A number wears an owned platform item; a string wears an owned cosmetic in its own slot. Returns the whole loadout. Rejects with `SlotNotFound`, `ItemNotAllowed` (an item or cosmetic of another slot, or a cosmetic that is unknown or disabled), `ItemNotOwned`, `InvalidRequest` (a malformed code), `InventoryUnavailable` (try again) or `Busy` (more than 10 changes a minute per player). The slot, the cosmetic's slot and ownership are checked in that order.
 - `ClearLoadout` - Takes the slot off, whatever is worn there. `SetLoadout(slot, null)` does the same. Rejects like `SetLoadout`.
-- `GetLoadouts` - What other players wear, by `UserId` as the Hall of Fame and leaderboards show them, at most 100 per call (`TooManyPlayers`). `Worn` maps slot key to platform item id, `WornCodes` maps slot key to cosmetic code (only codes the player owns and that are enabled); empty slots are left out. Works before sign-in.
+- `GetLoadouts` - What other players wear, by `UserId` as the Hall of Fame, the ghost leaderboard and the Community Goal leaderboard show them, at most 100 per call (`TooManyPlayers`). `Worn` maps slot key to platform item id, `WornCodes` maps slot key to cosmetic code (only codes the player owns and that are enabled); empty slots are left out. Works before sign-in.
 - `GetCosmeticCatalog` - The game's enabled cosmetics (`CosmeticCatalogEntry`: `Code`, `Slot`, `Name`, `Rarity`). Works before sign-in. Optional: use it to hide a tile that is no longer enabled. Rejects with `LoadoutDisabled` when the game has no cosmetics.
 
 No call lets a game grant a cosmetic: they come from quest rewards and support only.
