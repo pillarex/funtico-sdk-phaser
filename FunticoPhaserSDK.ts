@@ -2006,19 +2006,21 @@ export enum QuestErrorCode {
   InvalidSignature = 'InvalidSignature',
   /** Thrown before sending: a fact without a Key, a Value that is not a whole number of 0 or more, too many facts. */
   InvalidFacts = 'InvalidFacts',
-  /** SetLoadout: the game has no slot with this key. */
+  /** SetLoadout, ClearLoadout: the game has no slot with this key. */
   SlotNotFound = 'SlotNotFound',
-  /** SetLoadout: the item does not go into this slot. */
+  /** SetLoadout: the item or cosmetic does not go into this slot (or the cosmetic is unknown or disabled). */
   ItemNotAllowed = 'ItemNotAllowed',
-  /** SetLoadout: the player does not own the item. */
+  /** SetLoadout: the player does not own the item or cosmetic. */
   ItemNotOwned = 'ItemNotOwned',
-  /** The game has no loadout slots. */
+  /** The game has no loadout slots (GetCosmeticCatalog: no cosmetics). */
   LoadoutDisabled = 'LoadoutDisabled',
+  /** SetLoadout: a malformed cosmetic code. */
+  InvalidRequest = 'InvalidRequest',
   /** SetLoadout: the player's items could not be read just now. Try again. */
   InventoryUnavailable = 'InventoryUnavailable',
   /** GetLoadouts: more than 100 players in one call. */
   TooManyPlayers = 'TooManyPlayers',
-  /** Another update of the same player is running. Try again. */
+  /** Another update of the same player is running, or (SetLoadout, ClearLoadout) more than 10 changes a minute. Try again. */
   Busy = 'Busy',
   /** A guest called a method that needs a signed-in player. Quests are for signed-in players. */
   GuestNotAllowed = 'GuestNotAllowed',
@@ -2055,11 +2057,19 @@ export type QuestDelivery = 'None' | 'Pending' | 'Delivered' | 'Failed';
 
 /** A reward as the game's quests describe it, for display. */
 export interface QuestReward {
-  /** Your own label of the kind of reward, if the quest sets one. */
+  /** Your own label of the kind of reward, if the quest sets one; "cosmetic" for a game-owned cosmetic. */
   Type: string | null;
   Amount: number;
   ItemId: number | null;
   Name: string | null;
+  /** Type "cosmetic": the cosmetic code the reward grants; null for other rewards. */
+  Code: string | null;
+  /**
+   * Cosmetic rewards only. In a quest's Rewards: the player owns the code now. In NewGrants: the player
+   * already owned it before this completion (a repeating quest paying it again), so there is nothing new
+   * to show.
+   */
+  AlreadyOwned: boolean;
 }
 
 export interface QuestStateView {
@@ -2155,20 +2165,58 @@ export interface QuestFactsResult {
 
 export interface LoadoutSlot {
   Slot: string;
-  /** The item worn in the slot; null when nothing is. */
+  /** The platform item worn in the slot; null when none is. */
   ItemId: number | null;
   /** The items of this slot the player owns. */
   Owned: number[];
+  /** The game-owned cosmetic worn in the slot; null when none is. */
+  Code: string | null;
+  /** The cosmetic codes of this slot the player owns and can wear. */
+  OwnedCodes: string[];
 }
 
+/** Where an owned cosmetic came from. "quest": a quest reward (SourceRef is the quest id). */
+export type CosmeticSource = 'quest' | 'reward_table' | 'admin' | 'migration';
+
+/** A game-owned cosmetic the player owns. */
+export interface OwnedCosmetic {
+  Code: string;
+  Slot: string;
+  Source: CosmeticSource;
+  /** Source "quest": the id of the quest that granted it; null otherwise. */
+  SourceRef: string | null;
+  /** ISO, UTC. */
+  GrantedAt: string;
+}
+
+/** The player's slots: what is worn and which items and cosmetics of each slot the player owns. */
 export interface Loadout {
   Slots: LoadoutSlot[];
+  /** Every game-owned cosmetic the player owns, with where it came from. */
+  Cosmetics: OwnedCosmetic[];
 }
 
 export interface PlayerLoadout {
   UserId: number;
-  /** Worn item by slot key; slots with nothing worn are left out. */
+  /** Worn platform item by slot key; slots with nothing worn are left out. */
   Worn: Record<string, number>;
+  /** Worn cosmetic code by slot key (owned and enabled only); slots without one are left out. */
+  WornCodes: Record<string, string>;
+}
+
+/** A cosmetic of the game's catalog. */
+export interface CosmeticCatalogEntry {
+  Code: string;
+  /** The loadout slot the cosmetic is worn in. */
+  Slot: string;
+  Name: string | null;
+  /** Common, Rare, Epic or Legendary (display only). */
+  Rarity: string | null;
+}
+
+/** The game's enabled cosmetics. */
+export interface CosmeticCatalog {
+  Cosmetics: CosmeticCatalogEntry[];
 }
 
 /* ============================================================================================
@@ -6005,7 +6053,9 @@ export class FunticoSDK {
    * practice result). Rewards go to the player's Funtico account when a quest completes, or when the
    * player claims a manual one. Quests need a signed-in player.
    *
-   * Loadout is what a player wears: one owned item per slot of the config (a paint, a banner).
+   * Loadout is what a player wears: per slot of the config (a paint, a banner), one owned platform item
+   * or one owned game-owned cosmetic (a code of the game's cosmetic catalog). No call grants a cosmetic:
+   * they come from quest rewards and support only.
    */
 
   /**
@@ -6105,8 +6155,8 @@ export class FunticoSDK {
   }
 
   /**
-   * The player's slots: what is worn and which items of each slot the player owns. An item the player
-   * no longer owns is taken off.
+   * The player's slots: what is worn, which items and cosmetic codes of each slot the player owns, and
+   * every owned cosmetic with its source. Something the player no longer owns is taken off.
    *
    * Rejects with QuestError: `LoadoutDisabled`, `GuestNotAllowed`.
    */
@@ -6117,24 +6167,48 @@ export class FunticoSDK {
   }
 
   /**
-   * Wears an owned item in a slot, or takes the slot off with itemId null. Returns the whole loadout.
+   * Wears something the player owns in a slot and returns the whole loadout. A number wears a platform
+   * item; a string wears a game-owned cosmetic (a code of the game's cosmetic catalog) in its own slot;
+   * null (or an empty string) takes the slot off, like ClearLoadout.
    *
-   * Rejects with QuestError: `SlotNotFound`, `ItemNotAllowed`, `ItemNotOwned`, `InventoryUnavailable`,
-   * `LoadoutDisabled`, `GuestNotAllowed`.
+   * Rejects with QuestError: `SlotNotFound`, `ItemNotAllowed` (an item or code of another slot, or an
+   * unknown or disabled code), `ItemNotOwned`, `InvalidRequest` (a malformed code), `InventoryUnavailable`,
+   * `Busy` (more than 10 changes a minute), `LoadoutDisabled`, `GuestNotAllowed`.
    */
-  public async SetLoadout(slot: string, itemId: number | null): Promise<Loadout> {
-    const response = await fetch(`${this.apiUri}/Loadout`, {
-      method: "PUT",
-      headers: this.questAuthHeaders(true),
-      body: JSON.stringify({ Slot: slot, ItemId: itemId })
-    });
-    if (!response.ok) await this.throwQuestError(response, "Failed to change the loadout");
-    return this.mapLoadout(await response.json());
+  public async SetLoadout(slot: string, itemId: number | null): Promise<Loadout>;
+  public async SetLoadout(slot: string, code: string | null): Promise<Loadout>;
+  public async SetLoadout(slot: string, itemIdOrCode: number | string | null): Promise<Loadout> {
+    if (typeof itemIdOrCode === 'string') {
+      return this.putLoadout(slot, null, itemIdOrCode === '' ? null : itemIdOrCode);
+    }
+    return this.putLoadout(slot, itemIdOrCode ?? null, null);
+  }
+
+  /** Takes the slot off, whatever is worn there. Returns the whole loadout. Rejects like SetLoadout. */
+  public async ClearLoadout(slot: string): Promise<Loadout> {
+    return this.putLoadout(slot, null, null);
   }
 
   /**
-   * What other players wear, by UserId (as the Hall of Fame and leaderboards show them), at most 100
-   * per call. Works before sign-in.
+   * The game's enabled cosmetics (code, slot, name, rarity), e.g. to hide a tile that is no longer
+   * enabled. Works before sign-in.
+   *
+   * Rejects with QuestError: `LoadoutDisabled` (the game has no cosmetics).
+   */
+  public async GetCosmeticCatalog(): Promise<CosmeticCatalog> {
+    const response = await fetch(`${this.apiUri}/Cosmetics/catalog`, { headers: this.getOptionalAuthHeaders() });
+    if (!response.ok) await this.throwQuestError(response, "Failed to fetch the cosmetic catalog");
+    const wire: { Cosmetics?: (CosmeticCatalogEntry | null)[] } | null = await response.json();
+    return {
+      Cosmetics: (wire?.Cosmetics ?? [])
+        .filter((entry): entry is CosmeticCatalogEntry => entry != null)
+        .map(entry => ({ Code: entry.Code, Slot: entry.Slot, Name: entry.Name ?? null, Rarity: entry.Rarity ?? null }))
+    };
+  }
+
+  /**
+   * What other players wear (platform items in Worn, cosmetic codes in WornCodes), by UserId (as the
+   * Hall of Fame and leaderboards show them), at most 100 per call. Works before sign-in.
    *
    * Rejects with QuestError: `TooManyPlayers`, `LoadoutDisabled`.
    */
@@ -6146,8 +6220,25 @@ export class FunticoSDK {
       body: JSON.stringify({ UserIds: userIds ?? [] })
     });
     if (!response.ok) await this.throwQuestError(response, "Failed to fetch loadouts");
-    const wire: { Players?: PlayerLoadout[] } = await response.json();
-    return (wire.Players ?? []).map(player => ({ UserId: player.UserId, Worn: player.Worn ?? {} }));
+    const wire: { Players?: (PlayerLoadout | null)[] } = await response.json();
+    return (wire.Players ?? [])
+      .filter((player): player is PlayerLoadout => player != null)
+      .map(player => ({ UserId: player.UserId, Worn: player.Worn ?? {}, WornCodes: player.WornCodes ?? {} }));
+  }
+
+  /** PUT /Loadout. Code is sent only when set; ItemId null with no Code takes the slot off. */
+  private async putLoadout(slot: string, itemId: number | null, code: string | null): Promise<Loadout> {
+    const headers = this.questAuthHeaders(true);
+    if (typeof slot !== 'string' || slot.length === 0) {
+      throw new QuestError(QuestErrorCode.SlotNotFound, "Failed to change the loadout: the slot is empty.");
+    }
+    const response = await fetch(`${this.apiUri}/Loadout`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ Slot: slot, ItemId: itemId, ...(code !== null ? { Code: code } : {}) })
+    });
+    if (!response.ok) await this.throwQuestError(response, "Failed to change the loadout");
+    return this.mapLoadout(await response.json());
   }
 
   /** Quests need a signed-in player; a guest is refused before any I/O. */
@@ -6193,7 +6284,10 @@ export class FunticoSDK {
   }
 
   private mapQuestRewards(rewards: QuestReward[] | null | undefined): QuestReward[] {
-    return (rewards ?? []).map(r => ({ Type: r.Type ?? null, Amount: r.Amount ?? 0, ItemId: r.ItemId ?? null, Name: r.Name ?? null }));
+    return (rewards ?? []).map(r => ({
+      Type: r.Type ?? null, Amount: r.Amount ?? 0, ItemId: r.ItemId ?? null, Name: r.Name ?? null,
+      Code: r.Code ?? null, AlreadyOwned: r.AlreadyOwned ?? false
+    }));
   }
 
   private mapQuestGrant(wire: QuestGrant): QuestGrant {
@@ -6202,7 +6296,15 @@ export class FunticoSDK {
 
   private mapLoadout(wire: Loadout): Loadout {
     return {
-      Slots: (wire?.Slots ?? []).map(slot => ({ Slot: slot.Slot, ItemId: slot.ItemId ?? null, Owned: slot.Owned ?? [] }))
+      Slots: (wire?.Slots ?? [])
+        .filter((slot): slot is LoadoutSlot => slot != null)
+        .map(slot => ({
+          Slot: slot.Slot, ItemId: slot.ItemId ?? null, Owned: slot.Owned ?? [],
+          Code: slot.Code ?? null, OwnedCodes: slot.OwnedCodes ?? []
+        })),
+      Cosmetics: (wire?.Cosmetics ?? [])
+        .filter((cosmetic): cosmetic is OwnedCosmetic => cosmetic != null)
+        .map(cosmetic => ({ ...cosmetic, SourceRef: cosmetic.SourceRef ?? null }))
     };
   }
 

@@ -3575,9 +3575,9 @@ Quests are missions your game describes as data in its quests config: daily orde
 - what the player does in Funtico modes: campaign levels, Community Goal strikes and final places, ghost fights, room, tournament and practice runs, tournament final places;
 - facts your game reports itself: `ReportQuestFacts`, or `facts` on a campaign, Community Goal, ghost or practice result. Only the facts your quests config declares count (their keys start with `game.`), at most as often as the config allows per report and per day.
 
-Rewards go to the player's Funtico account when a quest completes, or when the player claims a manual one with `ClaimQuest`. Quests need a signed-in player: a guest gets `QuestError` with `Code: GuestNotAllowed` before any request.
+Rewards go to the player's Funtico account when a quest completes, or when the player claims a manual one with `ClaimQuest`. Quests need a signed-in player: a guest gets `QuestError` with `Code: GuestNotAllowed` before any request (except `GetLoadouts` and `GetCosmeticCatalog`, which work before sign-in).
 
-Loadout is what a player wears: one owned item per slot of the config (a paint, a banner). Owning an item is the player's Funtico inventory; the loadout only says which one is worn.
+Loadout is what a player wears: per slot of the config (a paint, a banner), one owned platform item or one owned **cosmetic**. Owning an item is the player's Funtico inventory. Cosmetics are game-owned: codes of the game's cosmetic catalog (in its quests config), granted only by the server (quest rewards, support), owned per Funtico account on every device. The game keeps their art; the server knows only the codes. Cosmetics never affect a fight, a score or a reward. The loadout only says what is worn.
 
 ### `GetQuests`
 
@@ -3591,9 +3591,9 @@ public async GetQuests(): Promise<QuestsState>
 **Returns:** `QuestsState`:
 - `ServerTime` - The server's clock (ISO, UTC). Count down to `NextResetAt` from it, not from the device clock.
 - `Boards` - `QuestBoard[]`: `Key`, `Kind` (`'rotating'`: a few quests drawn for each player every period; `'list'`: all at once; `'track'`: tiers in order), `Title`, `Period` and `NextResetAt` (rotating boards), `CurrentTier` and `NextTier` (track boards), `Data` (your own data, as configured) and `Quests`.
-- Each quest (`QuestStateView`): `Id`, `Board`, `Title`, `Text`, `Have`, `Need`, `State` (`'Active'`, `'Claimable'`, `'Claimed'`), `Period` (`'life'`, a day `d20261204` or a week `w20261130`), `CompletedAt`, `Manual` (claimed with `ClaimQuest`), `Rewards` (`QuestReward[]` for display: `Type`, `Amount`, `ItemId`, `Name`) and `Data`. `Have` can be past `Need`: clamp it for a progress bar.
+- Each quest (`QuestStateView`): `Id`, `Board`, `Title`, `Text`, `Have`, `Need`, `State` (`'Active'`, `'Claimable'`, `'Claimed'`), `Period` (`'life'`, a day `d20261204` or a week `w20261130`), `CompletedAt`, `Manual` (claimed with `ClaimQuest`), `Rewards` (`QuestReward[]` for display: `Type`, `Amount`, `ItemId`, `Name`; a cosmetic reward has `Type` `'cosmetic'`, its `Code`, and `AlreadyOwned` = the player owns it now) and `Data`. `Have` can be past `Need`: clamp it for a progress bar.
 - `Metrics` - Every metric's value by id, for your own UI (a rank screen, a career page).
-- `NewGrants` - `QuestGrant[]`: `Id`, `QuestId`, `Board`, `Period`, `Title`, `State`, `CompletedAt`, `Rewards` and `Delivery` (`'None'`, `'Pending'`, `'Delivered'`, `'Failed'`). Show them, then pass their ids to `AckQuests` so no device shows them again.
+- `NewGrants` - `QuestGrant[]`: `Id`, `QuestId`, `Board`, `Period`, `Title`, `State`, `CompletedAt`, `Rewards` and `Delivery` (`'None'`, `'Pending'`, `'Delivered'`, `'Failed'`). Show them, then pass their ids to `AckQuests` so no device shows them again. A cosmetic reward is written with the completion, so it is `'Delivered'` at once; its `AlreadyOwned` is `true` when the player owned the code before (a repeating quest paying it again): skip its toast.
 
 Call it when the quests screen opens and after a run. The first call for a player also counts their earlier play, without toasts.
 
@@ -3668,17 +3668,51 @@ if (result.Completed.length > 0) this.refreshQuests();
 await FunticoSDK.Instance.CompleteCampaignLevel(metrics, undefined, { facts: [{ Key: 'game.boss_no_damage' }] });
 ```
 
-### `GetLoadout` / `SetLoadout` / `GetLoadouts`
+### `GetLoadout` / `SetLoadout` / `ClearLoadout` / `GetLoadouts` / `GetCosmeticCatalog`
 
 ```typescript
 public async GetLoadout(): Promise<Loadout>
 public async SetLoadout(slot: string, itemId: number | null): Promise<Loadout>
+public async SetLoadout(slot: string, code: string | null): Promise<Loadout>
+public async ClearLoadout(slot: string): Promise<Loadout>
 public async GetLoadouts(userIds: number[]): Promise<PlayerLoadout[]>
+public async GetCosmeticCatalog(): Promise<CosmeticCatalog>
 ```
 
-- `GetLoadout` - The player's slots (`LoadoutSlot`: `Slot`, `ItemId` worn or `null`, `Owned`: the items of this slot the player owns). An item the player no longer owns is taken off.
-- `SetLoadout` - Wears an owned item in a slot, or takes the slot off with `null`. Returns the whole loadout. Rejects with `SlotNotFound`, `ItemNotAllowed` (the item does not go into that slot), `ItemNotOwned` or `InventoryUnavailable` (try again).
-- `GetLoadouts` - What other players wear, by `UserId` as the Hall of Fame and leaderboards show them, at most 100 per call (`TooManyPlayers`). `Worn` maps slot key to item id; empty slots are left out. Works before sign-in.
+- `GetLoadout` - The player's slots (`LoadoutSlot`: `Slot`, `ItemId` the platform item worn or `null`, `Owned` the items of this slot the player owns, `Code` the cosmetic worn or `null`, `OwnedCodes` the cosmetic codes of this slot the player owns and can wear) and `Cosmetics`: every owned cosmetic (`OwnedCosmetic`: `Code`, `Slot`, `Source` (`'quest'`, `'reward_table'`, `'admin'`, `'migration'`), `SourceRef` (the quest id for `'quest'`, else `null`) and `GrantedAt`), e.g. to show "Earned: Pathfinder" on a tile. Something the player no longer owns is taken off. Turn your cosmetics screens on only when `GetLoadout` succeeds: `LoadoutDisabled` means the game has no loadout on this environment.
+- `SetLoadout` - A number wears an owned platform item; a string wears an owned cosmetic in its own slot. Returns the whole loadout. Rejects with `SlotNotFound`, `ItemNotAllowed` (an item or cosmetic of another slot, or a cosmetic that is unknown or disabled), `ItemNotOwned`, `InvalidRequest` (a malformed code), `InventoryUnavailable` (try again) or `Busy` (more than 10 changes a minute per player). The slot, the cosmetic's slot and ownership are checked in that order.
+- `ClearLoadout` - Takes the slot off, whatever is worn there. `SetLoadout(slot, null)` does the same. Rejects like `SetLoadout`.
+- `GetLoadouts` - What other players wear, by `UserId` as the Hall of Fame and leaderboards show them, at most 100 per call (`TooManyPlayers`). `Worn` maps slot key to platform item id, `WornCodes` maps slot key to cosmetic code (only codes the player owns and that are enabled); empty slots are left out. Works before sign-in.
+- `GetCosmeticCatalog` - The game's enabled cosmetics (`CosmeticCatalogEntry`: `Code`, `Slot`, `Name`, `Rarity`). Works before sign-in. Optional: use it to hide a tile that is no longer enabled. Rejects with `LoadoutDisabled` when the game has no cosmetics.
+
+No call lets a game grant a cosmetic: they come from quest rewards and support only.
+
+Worn cosmetics in a ghost snapshot (`UploadGhostSnapshot`, `FindGhostOpponent`): put them in the snapshot's top-level `"cosmetics"` object (`{ "paint": "paint_pathfinder" }`). The server replaces that object with what the uploader really owns and wears (and removes it when nothing is worn), so opponents never see looks a player has not earned. Keep it out of any checksum of the snapshot.
+
+**Usage:**
+```typescript
+// A quest reward's toast offers WEAR.
+for (const grant of quests.NewGrants) {
+  for (const reward of grant.Rewards) {
+    if (reward.Code === null || reward.AlreadyOwned) continue;
+    if (await this.showCosmeticToast(reward.Name, { offerWear: true })) {
+      await FunticoSDK.Instance.SetLoadout(this.slotOf(reward.Code), reward.Code); // slotOf: your catalog, or GetCosmeticCatalog
+    }
+  }
+}
+
+try {
+  const mine = await FunticoSDK.Instance.GetLoadout();
+  mine.Slots.forEach(slot => this.showSlot(slot.Slot, slot.Code, slot.OwnedCodes));
+  await FunticoSDK.Instance.ClearLoadout('trail');
+} catch (e) {
+  if (e instanceof QuestError && e.Code === QuestErrorCode.LoadoutDisabled) this.hideCosmeticsScreens();
+  else throw e;
+}
+
+const others = await FunticoSDK.Instance.GetLoadouts(leaderboardUserIds);
+others.forEach(player => this.drawPlate(player.UserId, player.WornCodes['banner'] ?? null));
+```
 
 ### `QuestError`
 
@@ -3691,9 +3725,10 @@ The error every Quests and Loadout method rejects with. Besides `Code` it carrie
 - `NotClaimable` - The quest is not completed in that period, or it pays without a claim.
 - `InvalidSignature` - The report could not be verified. Check your game's private key.
 - `InvalidFacts` - Thrown before sending: a fact without a `Key`, a `Value` that is not a whole number of 0 or more, more than 32 facts, or a `reportId` that is not a GUID.
-- `SlotNotFound`, `ItemNotAllowed`, `ItemNotOwned`, `InventoryUnavailable`, `LoadoutDisabled` - Loadout, see above.
+- `SlotNotFound`, `ItemNotAllowed`, `ItemNotOwned`, `InvalidRequest`, `InventoryUnavailable` - Loadout, see above.
+- `LoadoutDisabled` - The game has no loadout slots (`GetCosmeticCatalog`: no cosmetics).
 - `TooManyPlayers` - More than 100 players in one `GetLoadouts`.
-- `Busy` - Another update of the same player is running. Try again.
+- `Busy` - Another update of the same player is running, or `SetLoadout` / `ClearLoadout` more than 10 times a minute. Try again.
 - `GuestNotAllowed` - A guest called a method that needs a signed-in player.
 - `Unknown` - The response carried no recognisable code, or your `payloadSigner` could not sign the report, so nothing was sent.
 
