@@ -3047,7 +3047,8 @@ public async GetGhostPools(): Promise<GhostPool[]>
 - `HasRun` (`boolean`) - `true` when the pool plays runs: start, fight until a limit, finish.
 - `MaxWins`, `MaxLosses`, `MaxRounds` (`number | null`) - The run limits.
 - `Attributes` (`GhostAttribute[]`) - What the pool matches on: `Name`, `Min`, `Max`, `Exact` (matched exactly on every search step) and `Bind` (`"Run.Round"`, `"Run.Wins"`, `"Run.Losses"` or `null`; bound attributes are filled from the run and may be omitted).
-- `Rating` (`number`) - The player's rating in the current season.
+- `Rating` (`number`) - The player's matchmaking rating in the current season. It picks opponents; do not show it as the player's score.
+- `Trophies` (`number`) - The player's trophies this season, what the leaderboard ranks by (0 before the first fight).
 - `Entry` (`GhostEntry | null`) - The entry each run costs, or `null` for a free pool: `Product` and `Tier` (what is bought, at which price tier) and `DisplayPrice` (`string | null`, the price in PLAYR as a decimal string such as `"100"`, to show before the player enters).
 
 ---
@@ -3193,7 +3194,7 @@ public async ReportGhostResult(
 - `matchData` - Optional: your evidence for a later check of this fight, in your own format (for example your run's log up to and including this fight). It is signed together with the report and kept with the match; an empty string is the same as none. At most 32 KB in UTF-8: a larger one rejects with `DataTooLarge`, nothing is recorded and the match stays open, so report again without it.
 - `facts` - Optional: quest facts of this fight (see `ReportQuestFacts`), signed with the report. Invalid facts throw `QuestError` with `Code: InvalidFacts` before anything is sent.
 
-**Returns:** `GhostReportResult` with `MatchId`, `Outcome`, `PlayerRatingBefore`, `PlayerRatingAfter`, `OpponentRatingBefore`, `OpponentRatingAfter`, `Run` and `CarryWon` (`GhostCarry | null`: the opponent's carried reward when this fight counted as a win; the same on a repeated report). When this fight ended the run, `Run.Rewards` lists everything the run paid: the carried rewards and the run's reward steps, each `Queued` (on its way; `Delayed` when asked to be sent later), `Delivered`, `Empty`, `Refused` or `Failed`.
+**Returns:** `GhostReportResult` with `MatchId`, `Outcome`, `PlayerTrophiesBefore`, `PlayerTrophiesAfter` (the trophy change to show), `PlayerRatingBefore`, `PlayerRatingAfter`, `OpponentRatingBefore`, `OpponentRatingAfter`, `Run` and `CarryWon` (`GhostCarry | null`: the opponent's carried reward when this fight counted as a win; the same on a repeated report). When this fight ended the run, `Run.Rewards` lists everything the run paid: the carried rewards and the run's reward steps, each `Queued` (on its way; `Delayed` when asked to be sent later), `Delivered`, `Empty`, `Refused` or `Failed`.
 
 A repeated report of the same match returns the first result unchanged, so retrying after a network error is safe. Rejects with `MatchExpired` when the match was closed before the report arrived.
 
@@ -3211,7 +3212,7 @@ try {
   result = await this.funtico.sdk.ReportGhostResult(match.MatchId, outcome, fightHash); // the match is still open
 }
 
-this.showRatingChange(result.PlayerRatingBefore, result.PlayerRatingAfter);
+this.showTrophyChange(result.PlayerTrophiesBefore, result.PlayerTrophiesAfter);
 if (result.Run && result.Run.Status !== 'Active') {
   this.showRunSummary(result.Run);
 }
@@ -3228,7 +3229,7 @@ What the player's ghosts did while the player was away. The call resets the `New
 public async GetGhostReportSummary(pool: string): Promise<GhostReportSummary>
 ```
 
-**Returns:** `GhostReportSummary` with `Pool`, `Partition`, `Rating`, `NewGhostWins`, `NewGhostLosses`, `NewGhostDraws` (since the previous call) and `GhostWins`, `GhostLosses`, `GhostDraws` (season totals).
+**Returns:** `GhostReportSummary` with `Pool`, `Partition`, `Trophies`, `Rating` (matchmaking, not for display), `NewGhostWins`, `NewGhostLosses`, `NewGhostDraws`, `NewGhostTrophies` (since the previous call) and `GhostWins`, `GhostLosses`, `GhostDraws` (season totals).
 
 **Usage:**
 ```typescript
@@ -3249,13 +3250,15 @@ The player's fights and the fights against the player's ghosts in the current se
 public async GetGhostHistory(pool: string, page = 1, limit = 20): Promise<GhostHistory>
 ```
 
-**Returns:** `GhostHistory` with `Items`, `Page`, `Limit` and `HasMore`. Each `GhostHistoryItem` has `MatchId`, `Role` (`'Attacker'`: the player fought a ghost; `'Defender'`: someone fought the player's ghost), `Outcome` (from the player's point of view), `Expired`, `OpponentName`, `OpponentAvatarUrl`, `OpponentIsBot`, `RatingBefore`, `RatingAfter`, `Partition`, `CreatedAt` and `ClosedAt`.
+**Returns:** `GhostHistory` with `Items`, `Page`, `Limit` and `HasMore`. Each `GhostHistoryItem` has `MatchId`, `Role` (`'Attacker'`: the player fought a ghost; `'Defender'`: someone fought the player's ghost), `Outcome` (from the player's point of view), `Expired`, `OpponentName`, `OpponentAvatarUrl`, `OpponentIsBot`, `TrophiesDelta` (trophies the fight gave the player, as attacker or as the ghost's owner; `null` for fights from before trophies), `RatingBefore`, `RatingAfter` (matchmaking), `Partition`, `CreatedAt` and `ClosedAt`.
 
 ---
 
 ### `GetGhostLeaderboard`
 
-Players of a pool's season ranked by rating, plus the player's own place. Only players who fought this season are ranked; a ship that was only uploaded does not count.
+Players of a pool's season ranked by trophies, plus the player's own place. Only players who fought this season are ranked (at least `MinFights` fights of their own); a ship that was only uploaded does not count.
+
+Trophies start at 0 every season and never go below 0. A win gains more than a loss costs, beating a stronger player gains more, fights against bots count for less, and the player's ghost earns trophies when it wins while the player is away. So the more a player plays and wins, the higher they rank. The pool's rules set the exact numbers. The rating is separate: it is hidden and only picks opponents of similar strength.
 
 **Signature:**
 ```typescript
@@ -3267,14 +3270,14 @@ public async GetGhostLeaderboard(pool: string, page = 1, limit = 20, partition: 
 - `page`, `limit` - Paging, `limit` up to 100.
 - `partition` - A past season (for example `"s1"`). Default: the current season.
 
-**Returns:** `GhostLeaderboard` with `Pool`, `Partition`, `Items`, `Me`, `Page`, `Limit` and `HasMore`. Each `GhostLeaderboardEntry` has `Place` (rating, then wins, high to low), `Name`, `AvatarUrl`, `Rating`, `Wins`, `Losses`, `Draws` (the player's own fights), `GhostWins`, `GhostLosses`, `GhostDraws` (fights against the player's ghosts) and `IsMe`. `Me` is the player's own row with its place even when it is not on the requested page, and `null` until the player has fought this season.
+**Returns:** `GhostLeaderboard` with `Pool`, `Partition`, `Items`, `Me`, `MinFights` (own fights needed to be ranked), `Page`, `Limit` and `HasMore`. Each `GhostLeaderboardEntry` has `Place` (trophies, then wins, high to low; 0 for a `Me` row not ranked yet), `Name`, `AvatarUrl`, `Trophies` (show this one), `Rating` (matchmaking, not for display), `Wins`, `Losses`, `Draws` (the player's own fights), `GhostWins`, `GhostLosses`, `GhostDraws` (fights against the player's ghosts) and `IsMe`. `Me` is the player's own row with its place even when it is not on the requested page, and `null` until the player has fought this season.
 
 **Usage:**
 ```typescript
 const board = await this.funtico.sdk.GetGhostLeaderboard('arena');
-board.Items.forEach(entry => this.addRow(entry.Place, entry.Name, entry.Rating, entry.IsMe));
+board.Items.forEach(entry => this.addRow(entry.Place, entry.Name, entry.Trophies, entry.IsMe));
 if (board.Me && !board.Items.some(entry => entry.IsMe)) {
-  this.addOwnRow(board.Me.Place, board.Me.Rating);
+  this.addOwnRow(board.Me.Place, board.Me.Trophies); // Place 0: not ranked yet, play MinFights fights
 }
 ```
 

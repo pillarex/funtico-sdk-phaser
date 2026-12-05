@@ -1309,7 +1309,7 @@ export interface GhostEntry {
   DisplayPrice: string | null;
 }
 
-/** A ghost pool of this game and the player's rating in it. */
+/** A ghost pool of this game and the player's trophies and rating in it. */
 export interface GhostPool {
   Key: string;
   Name: string;
@@ -1321,7 +1321,10 @@ export interface GhostPool {
   MaxLosses: number | null;
   MaxRounds: number | null;
   Attributes: GhostAttribute[];
+  /** Matchmaking rating in the current season; it picks opponents, do not show it as the player's score. */
   Rating: number;
+  /** The player's trophies this season, what the leaderboard ranks by (0 before the first fight). */
+  Trophies: number;
   /** The entry each run costs; null for a free pool. */
   Entry: GhostEntry | null;
 }
@@ -1434,6 +1437,9 @@ export interface GhostReportResult {
   PlayerRatingAfter: number;
   OpponentRatingBefore: number;
   OpponentRatingAfter: number;
+  /** The player's trophies before and after the fight (After - Before is what it gave): show this change. */
+  PlayerTrophiesBefore: number;
+  PlayerTrophiesAfter: number;
   /** The run after the fight (null in pools without runs). When this fight ended the run, Run.Rewards lists what it paid. */
   Run: GhostRun | null;
   /** What this fight won: the opponent's Carry when the fight counted as a win; null otherwise (the same on a repeated report). */
@@ -1444,10 +1450,15 @@ export interface GhostReportResult {
 export interface GhostReportSummary {
   Pool: string;
   Partition: string;
+  /** Matchmaking rating; not for display. */
   Rating: number;
+  /** The player's trophies this season. */
+  Trophies: number;
   NewGhostWins: number;
   NewGhostLosses: number;
   NewGhostDraws: number;
+  /** Trophies the player's ghosts earned (net) since the previous call. */
+  NewGhostTrophies: number;
   GhostWins: number;
   GhostLosses: number;
   GhostDraws: number;
@@ -1463,8 +1474,11 @@ export interface GhostHistoryItem {
   OpponentName: string | null;
   OpponentAvatarUrl: string | null;
   OpponentIsBot: boolean;
+  /** Matchmaking rating before and after the fight; not for display. */
   RatingBefore: number;
   RatingAfter: number;
+  /** Trophies this fight gave the player (as attacker or as the ghost's owner); null for fights from before trophies. */
+  TrophiesDelta: number | null;
   Partition: string;
   CreatedAt: string;
   ClosedAt: string | null;
@@ -1479,10 +1493,13 @@ export interface GhostHistory {
 
 /** One ranked player of a pool's season. */
 export interface GhostLeaderboardEntry {
-  /** 1-based place: rating, then wins, high to low. */
+  /** 1-based place: trophies, then wins, high to low; 0 for a Me row that is not ranked yet. */
   Place: number;
   Name: string | null;
   AvatarUrl: string | null;
+  /** Season trophies: what the place is ranked by. Show this one. */
+  Trophies: number;
+  /** Matchmaking rating; not for display. */
   Rating: number;
   /** The player's own fights. */
   Wins: number;
@@ -1499,8 +1516,13 @@ export interface GhostLeaderboard {
   Pool: string;
   Partition: string;
   Items: GhostLeaderboardEntry[];
-  /** The player's own row and place, wherever it is; null until the player has fought this season. */
+  /**
+   * The player's own row and place, wherever it is; null until the player has fought this season.
+   * Place is 0 while the player has fewer own fights than MinFights (not ranked yet).
+   */
   Me: GhostLeaderboardEntry | null;
+  /** Own fights a player needs this season to be ranked. */
+  MinFights: number;
   Page: number;
   Limit: number;
   HasMore: boolean;
@@ -5571,8 +5593,8 @@ export class FunticoSDK {
   }
 
   /**
-   * Players of the pool's season ranked by rating, plus the player's own place. Only players who
-   * fought this season are ranked. Pass `partition` to read a past season.
+   * Players of the pool's season ranked by trophies, plus the player's own place. Only players who
+   * fought this season are ranked (at least MinFights fights of their own). Pass `partition` to read a past season.
    */
   public async GetGhostLeaderboard(pool: string, page = 1, limit = 20, partition: string | null = null): Promise<GhostLeaderboard> {
     let query = `pool=${encodeURIComponent(pool)}&page=${page}&limit=${limit}`;
