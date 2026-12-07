@@ -17,9 +17,10 @@ For installation and a quick-start integration walkthrough, see [README.md](./RE
 9. [Ghost Matchmaking Methods](#ghost-matchmaking-methods)
 10. [Community Goal Methods](#community-goal-methods)
 11. [Quests and Loadout Methods](#quests-and-loadout-methods)
-12. [Client Session Methods (Reconnection)](#client-session-methods-reconnection)
-13. [Phaser Plugin Integration](#phaser-plugin-integration)
-14. [Utilities & Types](#utilities--types)
+12. [In-app Purchase Methods](#in-app-purchase-methods)
+13. [Client Session Methods (Reconnection)](#client-session-methods-reconnection)
+14. [Phaser Plugin Integration](#phaser-plugin-integration)
+15. [Utilities & Types](#utilities--types)
 
 ---
 
@@ -3752,6 +3753,180 @@ The error every Quests and Loadout method rejects with. Besides `Code` it carrie
 - `Busy` - Another update of the same player is running, or `SetLoadout` / `ClearLoadout` more than 10 times a minute. Try again.
 - `GuestNotAllowed` - A guest called a method that needs a signed-in player.
 - `Unknown` - The response carried no recognisable code, or your `payloadSigner` could not sign the report, so nothing was sent.
+
+---
+
+## In-app Purchase Methods
+
+Your game can sell products (a starter pack, a bundle of items) for the player's Funtico balance. The products, their prices and what they give are set up for your game by Funtico; the SDK lists them, buys them and shows where each purchase stands. Purchases need a signed-in player: a guest gets `PurchaseError` with `Code: GuestNotAllowed` before any request.
+
+The flow:
+
+1. `GetPurchaseProducts` lists the shop. `Price` is what the player pays now, as a decimal string in `Currency`.
+2. Your game shows **its own confirmation** with that `Price` ("Buy Starter pack for 100 PLAYR?"). The SDK never asks the player.
+3. `Purchase(productKey)` buys it. The purchase has a `PurchaseId`; a retry with the same `PurchaseId` never charges twice.
+4. If the `Status` is not final yet, read it again with `GetPurchase(purchaseId)`.
+
+Keep the `PurchaseId` of every purchase you start (the SDK makes one when you do not pass one). It is always recoverable: on success it is `Purchase.PurchaseId`, and on failure, also after a network error, it is `PurchaseError.PurchaseId`. After a timeout or a lost response, call `Purchase` again with that id, or read the outcome with `GetPurchase`.
+
+### `GetPurchaseProducts`
+
+The game's shop, in the order your game set.
+
+**Signature:**
+```typescript
+public async GetPurchaseProducts(runId?: string | null): Promise<PurchaseProductsResponse>
+```
+
+**Returns:** `{ Products: PurchaseProduct[] }`. Each product:
+- `Key` - Pass it to `Purchase`.
+- `Name`, `Description`, `ImageUrl` - For display.
+- `Price` - What the player pays now, as a decimal string, or `null` when the price is not known right now (the player has no Funtico account, the session expired, or no answer). Then `Available` is `false`.
+- `Currency` - For example `'PLAYR'`.
+- `Available` - `false` when it cannot be bought now: no price, `Purchased` reached `MaxPerPlayer`, or (with a run id) `PurchasedThisRun` reached `MaxPerRun`.
+- `MaxPerPlayer` - How often one player may buy it, or `null` for no limit.
+- `Purchased` - How often this player bought it.
+- `MaxPerRun` - How often it may be bought per game run, or `null` for no per-run limit. Such a product needs a run id to buy.
+- `PurchasedThisRun` - How often this player bought it in the run you passed; `0` when you passed none.
+- `GrantedByGame` - `true` when your game applies the effect itself (for example "+1 reroll") once the purchase is `'Delivered'`. Such a product may have no `Rewards`.
+- `Rewards` - What it gives, for display: `CampaignRewardViewModel[]` (`Type`, `Amount`, `ItemId`, `Name`, `ImageUrl`, `IsShard`, `Quantity`, `RequiredStars`), the same entries campaign levels use.
+
+**Parameters:**
+- `runId` - Optional: the id of the game run in progress. With it, `PurchasedThisRun` counts this player's purchases in that run and `Available` turns `false` once `MaxPerRun` is reached. Without it the per-run limit is not checked. It is URL-encoded by the SDK.
+
+Always calls the server. A player without a Funtico account gets the products with `Price` null (`Available` false). Rejects with `PlayerNotFound` or `GuestNotAllowed`.
+
+### `Purchase`
+
+Buys a product.
+
+**Signature:**
+```typescript
+public async Purchase(productKey: string, purchaseId?: string | null, runId?: string | null): Promise<Purchase>
+```
+
+**Parameters:**
+- `productKey` - The product's `Key`.
+- `purchaseId` - Optional: a GUID for this one purchase. When left out the SDK makes one (`crypto.randomUUID`, with a fallback where it is not available). The same id sent again never charges twice: it returns that purchase. The same id with another product is `PurchaseIdReused`.
+- `runId` - The id of the game run in progress: 1-64 characters of `A-Z a-z 0-9 _ . : -` (a GUID string fits). Required for a product with a `MaxPerRun`, optional otherwise. Over the run's limit the purchase is refused with `LimitReached`; a missing or malformed run id is refused as a bad request (`Unknown`, see the message).
+
+**Returns:** the `Purchase`, with `Status` `'Delivering'` or `'Delivered'`, or `'Refunded'` when the rewards could not be delivered at once (the money came back).
+
+**Purchase Properties:** `PurchaseId`, `ProductKey`, `Status`, `RunId` (the run id you sent, `null` when none), `Price` and `BalanceAfter` (decimal strings, `null` when not known), `FailureReason` (`Failed` only, for example `'insufficient_funds'`), `Rewards` (`RecentReward[]`, the same entries as `GetRecentRewards`; what an item turned out to be shows in `Items` once delivered), `CreatedAt`, `ChargedAt`, `DeliveredAt`, `RefundedAt` (ISO-8601 UTC, `null` until it happens).
+
+**Status:**
+- `'Charging'` - The payment is not confirmed yet. Show "processing" and read the purchase again.
+- `'Delivering'` - Paid; the rewards are on their way. This may take a while. Show "paid, delivering" and read the purchase again later.
+- `'Delivered'` - Paid and everything delivered. Show the rewards.
+- `'Failed'` - Nothing was charged. `FailureReason` says why.
+- `'Refunding'` - Delivery failed; the money is being given back.
+- `'Refunded'` - Delivery failed and the money came back.
+- `'NeedsAttention'` - Paid and only part delivered. Show "contact support".
+
+**Usage:**
+```typescript
+import { FunticoSDK, PurchaseError, PurchaseErrorCode } from './sdk/FunticoPhaserSDK';
+
+const shop = await FunticoSDK.Instance.GetPurchaseProducts();
+const product = shop.Products.find(p => p.Key === 'starter_pack');
+
+if (product?.Available && await this.confirm(`Buy ${product.Name} for ${product.Price} ${product.Currency}?`)) {
+  const purchaseId = crypto.randomUUID();   // keep it: it identifies this purchase if anything goes wrong
+  try {
+    const purchase = await FunticoSDK.Instance.Purchase(product.Key, purchaseId);
+    this.showPurchase(purchase);            // 'Delivering' or 'Delivered'
+  } catch (e) {
+    if (!(e instanceof PurchaseError)) throw e;
+    if (e.Code === PurchaseErrorCode.PaymentPending || e.Code === PurchaseErrorCode.Unknown) {
+      // Not known whether it went through: the same id never charges twice.
+      this.retryLater(e.PurchaseId);
+    } else if (e.Code === PurchaseErrorCode.InsufficientFunds) {
+      this.showNotEnoughFunds();
+    } else {
+      this.showError(e.Code);
+    }
+  }
+}
+```
+
+### Per-run products
+
+A product can be limited per game run (`MaxPerRun`) and applied by your game instead of delivered as items (`GrantedByGame`). Example: an "Extra reroll" product, `MaxPerRun` 3. Pass the id of the current run when you list and when you buy. Apply the effect when the purchase is `'Delivered'`, exactly once per `PurchaseId`: a retry with the same `PurchaseId` returns the same purchase, so never grant twice. If the game was closed before it applied the effect, find the `'Delivered'` purchases of that `RunId` with `GetPurchaseHistory` and apply the ones you have not applied yet.
+
+```typescript
+const runId = this.currentRunId;   // the id of the run in progress, for example the session id you already have
+
+const shop = await FunticoSDK.Instance.GetPurchaseProducts(runId);
+const reroll = shop.Products.find(p => p.Key === 'extra_reroll');
+// reroll.MaxPerRun === 3, reroll.GrantedByGame === true
+// reroll.PurchasedThisRun counts this run; reroll.Available is false once it reaches 3
+
+if (reroll?.Available && await this.confirm(`Buy a reroll for ${reroll.Price} ${reroll.Currency}?`)) {
+  const purchaseId = crypto.randomUUID();
+  try {
+    let purchase = await FunticoSDK.Instance.Purchase(reroll.Key, purchaseId, runId);
+    while (purchase.Status === 'Charging' || purchase.Status === 'Delivering') {
+      await this.delay(1000);
+      purchase = await FunticoSDK.Instance.GetPurchase(purchase.PurchaseId);
+    }
+    if (purchase.Status === 'Delivered' && !this.appliedPurchases.has(purchase.PurchaseId)) {
+      this.appliedPurchases.add(purchase.PurchaseId);   // once per PurchaseId
+      this.rerolls += 1;
+    }
+  } catch (e) {
+    if (e instanceof PurchaseError && e.Code === PurchaseErrorCode.LimitReached) {
+      this.showRunLimitReached();
+    } else {
+      throw e;
+    }
+  }
+}
+```
+
+### `GetPurchase`
+
+One purchase of the player by its id. It settles the purchase first: a payment that was not confirmed yet is checked again, delivery is checked, and a purchase that could not be delivered is refunded. Call it again while the `Status` is `'Charging'`, `'Delivering'` or `'Refunding'`.
+
+**Signature:**
+```typescript
+public async GetPurchase(purchaseId: string): Promise<Purchase>
+```
+
+The id is URL-encoded by the SDK. Rejects with `PurchaseNotFound` (the player has no purchase with this id), `PlayerNotFound` or `GuestNotAllowed`.
+
+### `GetPurchaseHistory`
+
+The player's latest purchases, newest first. It only reads: it does not settle anything, so use `GetPurchase` for a purchase that is not final.
+
+**Signature:**
+```typescript
+public async GetPurchaseHistory(limit = 20): Promise<PurchaseHistoryResponse>
+```
+
+**Parameters:**
+- `limit` - 1 to 100, default 20.
+
+**Returns:** `{ Purchases: Purchase[] }`.
+
+### `PurchaseError`
+
+The error every Purchases method rejects with. Besides `Code` it carries `PurchaseId`: for `Purchase` and `GetPurchase` the id of that purchase (the one you passed or the one the SDK made), for the other methods `null`.
+
+**PurchaseErrorCode Values:**
+- `ProductNotFound` - No such product in the game's shop.
+- `ProductUnavailable` - It cannot be bought right now. Nothing was charged.
+- `LimitReached` - The player bought it as often as `MaxPerPlayer` allows, or as often as `MaxPerRun` allows in this run.
+- `InsufficientFunds` - The player cannot pay the price. Nothing was charged.
+- `KycRequired` - The player has to finish identity verification first. Nothing was charged.
+- `NotLinked` - The player has no Funtico account.
+- `ReloginRequired` - The player's Funtico session expired or belongs to another game. Sign the player in again, then retry with the same `PurchaseId`.
+- `PaymentPending` - The payment is not confirmed yet. Call `Purchase` again with the same `PurchaseId`, or read it with `GetPurchase`.
+- `PaymentUnavailable` - The game is not set up for payments, or the payment was refused for another reason.
+- `PurchaseIdReused` - That `PurchaseId` was already used for another product.
+- `PlayerNotFound` - The player is not known to the game.
+- `PurchaseNotFound` - `GetPurchase`: the player has no purchase with this id.
+- `GuestNotAllowed` - A guest called a purchase method.
+- `Unknown` - The response carried no recognisable code, or the request got no answer (a network error). Whether the payment went through is not known: retry `Purchase` with the same `PurchaseId`, or read it with `GetPurchase`.
 
 ---
 

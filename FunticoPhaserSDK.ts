@@ -2020,6 +2020,133 @@ export interface CommunityGoalWatch {
   stop(): void;
 }
 
+/* ================= In-app Purchases ================= */
+
+/** Machine-readable reasons a Purchases method can fail. Branch on these, never on message text. */
+export enum PurchaseErrorCode {
+  /** Buy: no such product in the game's shop. */
+  ProductNotFound = 'ProductNotFound',
+  /** Buy: the product cannot be bought right now. Nothing was charged. */
+  ProductUnavailable = 'ProductUnavailable',
+  /** Buy: the player already bought the product as often as it allows (in total, or in this run). */
+  LimitReached = 'LimitReached',
+  /** Buy: the player cannot pay the price. Nothing was charged. */
+  InsufficientFunds = 'InsufficientFunds',
+  /** Buy: the player has to finish identity verification first. Nothing was charged. */
+  KycRequired = 'KycRequired',
+  /** The player has no Funtico account. */
+  NotLinked = 'NotLinked',
+  /** The player's Funtico session expired or belongs to another game. Sign in again, then retry with the same PurchaseId. */
+  ReloginRequired = 'ReloginRequired',
+  /** Buy: the payment is not confirmed yet. Call Purchase again with the same PurchaseId, or read it with GetPurchase. */
+  PaymentPending = 'PaymentPending',
+  /** The game is not set up for payments, or the payment was refused for another reason. */
+  PaymentUnavailable = 'PaymentUnavailable',
+  /** Buy: this PurchaseId was already used for another product. */
+  PurchaseIdReused = 'PurchaseIdReused',
+  PlayerNotFound = 'PlayerNotFound',
+  /** GetPurchase: the player has no purchase with this id. */
+  PurchaseNotFound = 'PurchaseNotFound',
+  /** A guest called a method that needs a signed-in player. Purchases are for signed-in players. */
+  GuestNotAllowed = 'GuestNotAllowed',
+  /** The response carried no recognisable code, or the request never got an answer (network error). */
+  Unknown = 'Unknown'
+}
+
+/** Error thrown by the Purchases methods. `instanceof PurchaseError` is reliable. */
+export class PurchaseError extends Error {
+  public readonly Code: PurchaseErrorCode;
+  /**
+   * Purchase and GetPurchase: the id of the purchase that failed (the one you passed, or the one the SDK
+   * made). Send it again to Purchase to retry without paying twice, or read the outcome with GetPurchase.
+   * Null for GetPurchaseProducts and GetPurchaseHistory.
+   */
+  public readonly PurchaseId: string | null;
+
+  constructor(code: PurchaseErrorCode, message: string, purchaseId: string | null = null) {
+    super(message);
+    Object.setPrototypeOf(this, PurchaseError.prototype);
+    this.name = 'PurchaseError';
+    this.Code = code;
+    this.PurchaseId = purchaseId;
+  }
+}
+
+/** One product of the game's shop, as GetPurchaseProducts lists it. */
+export interface PurchaseProduct {
+  Key: string;
+  Name: string;
+  Description: string | null;
+  ImageUrl: string | null;
+  /** What it costs now, as a decimal string in `Currency`. Null when the price is not known right now; then `Available` is false. */
+  Price: string | null;
+  Currency: string;
+  /**
+   * False when it cannot be bought now (no price, `Purchased` reached `MaxPerPlayer`, or, when you passed a
+   * run id to GetPurchaseProducts, `PurchasedThisRun` reached `MaxPerRun`).
+   */
+  Available: boolean;
+  /** How many times one player may buy it; null for no limit. */
+  MaxPerPlayer: number | null;
+  /** How many times this player bought it. */
+  Purchased: number;
+  /** How many times it may be bought per game run; null for no per-run limit. Such a product needs a run id to buy. */
+  MaxPerRun: number | null;
+  /** How many times this player bought it in the run you passed to GetPurchaseProducts; 0 when you passed none. */
+  PurchasedThisRun: number;
+  /**
+   * True when your game applies the product's effect itself (for example "+1 reroll") once the purchase is
+   * 'Delivered'. Such a product may have no Rewards at all.
+   */
+  GrantedByGame: boolean;
+  /** What it gives, for display. */
+  Rewards: CampaignRewardViewModel[];
+}
+
+/** The shop, as returned by GetPurchaseProducts. */
+export interface PurchaseProductsResponse {
+  Products: PurchaseProduct[];
+}
+
+/**
+ * Where a purchase stands. 'Charging': the payment is not confirmed yet. 'Delivering': paid, the rewards are on
+ * their way (this can take a while). 'Delivered': paid and everything delivered. 'Failed': nothing was charged
+ * (see FailureReason). 'Refunding': delivery failed and the money is being given back. 'Refunded': the money came
+ * back. 'NeedsAttention': paid and only part delivered; the player has to contact support.
+ */
+export type PurchaseStatus = 'Charging' | 'Delivering' | 'Delivered' | 'Failed' | 'Refunding' | 'Refunded' | 'NeedsAttention';
+
+/** One purchase of the player. */
+export interface Purchase {
+  /** The id the purchase was made with. */
+  PurchaseId: string;
+  ProductKey: string;
+  Status: PurchaseStatus;
+  /** The run id the purchase was made with; null when none was sent. */
+  RunId: string | null;
+  /** What it cost, as a decimal string; null when nothing was priced. */
+  Price: string | null;
+  /** The player's balance after paying, as a decimal string; null when not known. */
+  BalanceAfter: string | null;
+  /** For Failed: why nothing was charged (for example 'insufficient_funds'). Otherwise null. */
+  FailureReason: string | null;
+  /** The rewards this purchase pays, in the same shape as GetRecentRewards; what an item turned out to be shows in `Items` once delivered. */
+  Rewards: RecentReward[];
+  /** ISO-8601, UTC. */
+  CreatedAt: string;
+  /** ISO-8601, UTC; null until the payment is confirmed. */
+  ChargedAt: string | null;
+  /** ISO-8601, UTC; null until everything is delivered. */
+  DeliveredAt: string | null;
+  /** ISO-8601, UTC; null unless the money was given back. */
+  RefundedAt: string | null;
+}
+
+/** The player's latest purchases, newest first, as returned by GetPurchaseHistory. */
+export interface PurchaseHistoryResponse {
+  Purchases: Purchase[];
+}
+
 /* ================= Quests and Loadout ================= */
 
 /** Machine-readable reasons a Quests or Loadout method can fail. Branch on these, never on message text. */
@@ -2538,6 +2665,47 @@ interface WireJoinRoomResponse {
  * PascalCase field names, enums as ints. If a real response ever differs from these shapes, fix
  * THESE shapes to match the bytes and absorb the difference in the map* functions.
  */
+
+/** GET /Purchases/products. Nullables arrive as explicit null. */
+interface WirePurchaseProduct {
+  Key: string;
+  Name?: string;
+  Description?: string | null;
+  ImageUrl?: string | null;
+  Price?: string | null;
+  Currency?: string;
+  Available?: boolean;
+  MaxPerPlayer?: number | null;
+  Purchased?: number;
+  MaxPerRun?: number | null;
+  PurchasedThisRun?: number;
+  GrantedByGame?: boolean;
+  Rewards?: WireCampaignReward[] | null;
+}
+
+interface WirePurchaseProductsResponse {
+  Products?: WirePurchaseProduct[] | null;
+}
+
+/** One purchase: GET /Purchases/{id}, POST /Purchases/buy, and the entries of GET /Purchases/history. */
+interface WirePurchase {
+  PurchaseId: string;
+  ProductKey?: string;
+  Status: PurchaseStatus;
+  RunId?: string | null;
+  Price?: string | null;
+  BalanceAfter?: string | null;
+  FailureReason?: string | null;
+  Rewards?: WireRecentReward[] | null;
+  CreatedAt: string;
+  ChargedAt?: string | null;
+  DeliveredAt?: string | null;
+  RefundedAt?: string | null;
+}
+
+interface WirePurchaseHistoryResponse {
+  Purchases?: WirePurchase[] | null;
+}
 
 /** GET /Campaign/availability - bare, no envelope. Always 200. */
 interface WireCampaignAvailability {
@@ -6363,6 +6531,181 @@ export class FunticoSDK {
     }
 
     throw new QuestError(code, `${fallback}: ${message}`, reportId);
+  }
+
+  /* ================= In-app Purchase Methods =================
+   * The game sells products for the player's Funtico balance. GetPurchaseProducts lists them with the
+   * price the player pays now; show your own confirmation with that Price, then call Purchase. Purchases
+   * need a signed-in player.
+   */
+
+  /**
+   * The game's shop: every product with its current Price, whether it is Available, how often this player
+   * bought it (Purchased of MaxPerPlayer) and what it gives (Rewards). Price is a decimal string, or null
+   * when it is not known right now (then Available is false). Always calls the server.
+   *
+   * @param runId  Optional: the id of the game run in progress. With it, `PurchasedThisRun` counts this
+   *               player's purchases in that run and `Available` turns false once `MaxPerRun` is reached.
+   *               Without it `PurchasedThisRun` is 0 and the per-run limit is not checked.
+   *
+   * A player without a Funtico account gets the products with Price null. Rejects with PurchaseError:
+   * `PlayerNotFound`, `GuestNotAllowed`.
+   */
+  public async GetPurchaseProducts(runId: string | null = null): Promise<PurchaseProductsResponse> {
+    const query = (typeof runId === 'string' && runId.length > 0) ? `?runId=${encodeURIComponent(runId)}` : '';
+    const response = await fetch(`${this.apiUri}/Purchases/products${query}`, { headers: this.purchaseAuthHeaders(false) });
+    if (!response.ok) await this.throwPurchaseError(response, "Failed to fetch the products");
+
+    const wire: WirePurchaseProductsResponse = await response.json();
+    return {
+      Products: (wire.Products ?? []).map(product => ({
+        Key: product.Key,
+        Name: product.Name ?? '',
+        Description: product.Description ?? null,
+        ImageUrl: product.ImageUrl ?? null,
+        Price: product.Price ?? null,
+        Currency: product.Currency ?? '',
+        Available: product.Available === true,
+        MaxPerPlayer: product.MaxPerPlayer ?? null,
+        Purchased: product.Purchased ?? 0,
+        MaxPerRun: product.MaxPerRun ?? null,
+        PurchasedThisRun: product.PurchasedThisRun ?? 0,
+        GrantedByGame: product.GrantedByGame === true,
+        Rewards: (product.Rewards ?? []).map(reward => this.mapCampaignReward(reward))
+      }))
+    };
+  }
+
+  /**
+   * Buys a product. Show the player your own confirmation with the product's Price first.
+   *
+   * @param productKey  The product's Key from GetPurchaseProducts.
+   * @param purchaseId  Optional: a GUID for this one purchase. The SDK makes one when you leave it out.
+   *                    Sending the same id again (after a timeout, a lost response, `PaymentPending`) never
+   *                    charges twice: it returns that purchase. The same id with another product is `PurchaseIdReused`.
+   * @param runId       The id of the game run in progress (1-64 characters of A-Z a-z 0-9 _ . : -; a GUID string
+   *                    fits). Required for a product with a `MaxPerRun`, optional otherwise. Over the run's
+   *                    limit the purchase is refused with `LimitReached`; a missing or malformed run id is
+   *                    refused as a bad request (`Unknown`, see the message).
+   *
+   * A product with `GrantedByGame` has its effect applied by your game: do it exactly once per PurchaseId, when
+   * the Status is 'Delivered'. A retry with the same PurchaseId returns the same purchase, so never grant twice.
+   *
+   * Resolves with the Purchase: its Status is 'Delivering' or 'Delivered' (or 'Refunded' when the rewards
+   * could not be delivered at once; the money came back). 'Delivering' can take a while: read it again with
+   * GetPurchase. The id is always recoverable: on success it is `Purchase.PurchaseId`, on failure it is
+   * `PurchaseError.PurchaseId`, also after a network error. To retry safely, pass that id again.
+   *
+   * Rejects with PurchaseError: `ProductNotFound`, `ProductUnavailable`, `LimitReached`, `InsufficientFunds`,
+   * `KycRequired`, `NotLinked`, `ReloginRequired` (sign in again, then retry with the same id), `PaymentPending`,
+   * `PaymentUnavailable`, `PurchaseIdReused`, `PlayerNotFound`, `GuestNotAllowed`, `Unknown`.
+   */
+  public async Purchase(productKey: string, purchaseId: string | null = null, runId: string | null = null): Promise<Purchase> {
+    const id = (typeof purchaseId === 'string' && purchaseId.length > 0) ? purchaseId : this.newIdempotencyKey();
+    if (this.isGuest) {
+      throw new PurchaseError(PurchaseErrorCode.GuestNotAllowed, "Purchases need a signed-in player.", id);
+    }
+    if (typeof productKey !== 'string' || productKey.length === 0) {
+      throw new PurchaseError(PurchaseErrorCode.ProductNotFound, "productKey must be a non-empty string.", id);
+    }
+
+    const headers = this.getAuthHeaders(true);
+    let response: Response;
+    try {
+      response = await fetch(`${this.apiUri}/Purchases/buy`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(
+          (typeof runId === 'string' && runId.length > 0)
+            ? { ProductKey: productKey, PurchaseId: id, RunId: runId }
+            : { ProductKey: productKey, PurchaseId: id })
+      });
+    } catch (e) {
+      throw new PurchaseError(PurchaseErrorCode.Unknown,
+        `Failed to buy the product: no answer (${e instanceof Error ? e.message : String(e)}). Retry with the same PurchaseId.`, id);
+    }
+    if (!response.ok) await this.throwPurchaseError(response, "Failed to buy the product", id);
+
+    return this.mapPurchase(await response.json());
+  }
+
+  /**
+   * One purchase of this player by its id, after the server has settled it: a payment that was not
+   * confirmed yet is checked again, delivery is checked, and a purchase that could not be delivered is
+   * refunded. Call it again while the Status is 'Charging', 'Delivering' or 'Refunding'.
+   *
+   * Rejects with PurchaseError: `PurchaseNotFound`, `PlayerNotFound`, `GuestNotAllowed`, `Unknown`.
+   */
+  public async GetPurchase(purchaseId: string): Promise<Purchase> {
+    const response = await fetch(`${this.apiUri}/Purchases/${encodeURIComponent(purchaseId)}`, {
+      headers: this.purchaseAuthHeaders(false, purchaseId)
+    });
+    if (!response.ok) await this.throwPurchaseError(response, "Failed to fetch the purchase", purchaseId);
+
+    return this.mapPurchase(await response.json());
+  }
+
+  /**
+   * The player's latest purchases, newest first. Read-only: it shows the state as last settled and does not
+   * settle anything; use GetPurchase for that.
+   *
+   * @param limit 1-100, default 20.
+   */
+  public async GetPurchaseHistory(limit = 20): Promise<PurchaseHistoryResponse> {
+    const params = new URLSearchParams({ limit: String(Math.min(Math.max(Math.trunc(limit) || 20, 1), 100)) });
+    const response = await fetch(`${this.apiUri}/Purchases/history?${params.toString()}`, {
+      headers: this.purchaseAuthHeaders(false)
+    });
+    if (!response.ok) await this.throwPurchaseError(response, "Failed to fetch the purchase history");
+
+    const wire: WirePurchaseHistoryResponse = await response.json();
+    return { Purchases: (wire.Purchases ?? []).map(purchase => this.mapPurchase(purchase)) };
+  }
+
+  /** Purchases need a signed-in player; a guest is refused before any I/O. */
+  private purchaseAuthHeaders(includeContentType: boolean, purchaseId: string | null = null): HeadersInit {
+    if (this.isGuest) {
+      throw new PurchaseError(PurchaseErrorCode.GuestNotAllowed, "Purchases need a signed-in player.", purchaseId);
+    }
+    return this.getAuthHeaders(includeContentType);
+  }
+
+  private mapPurchase(wire: WirePurchase): Purchase {
+    return {
+      PurchaseId: wire.PurchaseId,
+      ProductKey: wire.ProductKey ?? '',
+      Status: wire.Status,
+      RunId: wire.RunId ?? null,
+      Price: wire.Price ?? null,
+      BalanceAfter: wire.BalanceAfter ?? null,
+      FailureReason: wire.FailureReason ?? null,
+      Rewards: (wire.Rewards ?? []).map(reward => this.mapRecentReward(reward)),
+      CreatedAt: wire.CreatedAt,
+      ChargedAt: wire.ChargedAt ?? null,
+      DeliveredAt: wire.DeliveredAt ?? null,
+      RefundedAt: wire.RefundedAt ?? null
+    };
+  }
+
+  private async throwPurchaseError(response: Response, fallback: string, purchaseId: string | null = null): Promise<never> {
+    const text = await response.text();
+    let code = PurchaseErrorCode.Unknown;
+    let message = text || `HTTP ${response.status}`;
+
+    try {
+      const parsed: { Error?: unknown; Message?: unknown } | null = JSON.parse(text);
+      if (parsed && typeof parsed.Error === 'string' &&
+        (Object.values(PurchaseErrorCode) as string[]).includes(parsed.Error)) {
+        code = parsed.Error as PurchaseErrorCode;
+      }
+      if (parsed && typeof parsed.Message === 'string') {
+        message = parsed.Message;
+      }
+    } catch {
+      // Not a JSON body - keep the raw text under the Unknown code.
+    }
+
+    throw new PurchaseError(code, `${fallback}: ${message}`, purchaseId);
   }
 
   /* ================= Dedicated Server Session Methods =================
