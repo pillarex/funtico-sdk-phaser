@@ -1740,8 +1740,12 @@ export interface CommunityGoalRewardDisplay {
   Name: string;
   /** Your game's own key for the entry (an item key, or a key for a random pool), as configured. Recognise entries by this, not by Name. May be null. */
   Code: string | null;
+  /** The whole item's picture, also for shards: draw {@link FUNTICO_SHARD_BADGE_DATA_URL} over it when `IsShard`. */
   ImageUrl: string | null;
+  /** How many to show (shards when `IsShard`). May be null. */
   Amount: number | null;
+  /** The entry is shards of the item, not whole copies. False on older servers. */
+  IsShard: boolean;
 }
 
 /**
@@ -6278,15 +6282,22 @@ export class FunticoSDK {
     return {
       ...wire, MilestonesPassed: wire.MilestonesPassed ?? [], ClosedAt: wire.ClosedAt ?? null, NextGoalId: wire.NextGoalId ?? null,
       StrikeCount: wire.StrikeCount ?? 0, ClosedBy: this.mapClosedBy(wire.ClosedBy),
-      Rewards: (wire.Rewards ?? []).map(bracket => ({
-        ...bracket,
-        Label: bracket.Label ?? null,
-        MaxPlace: bracket.MaxPlace ?? null,
-        MaxPercentile: bracket.MaxPercentile ?? null,
-        AnyContribution: bracket.AnyContribution ?? false,
-        Display: (bracket.Display ?? []).map(shown => ({ ...shown, Code: shown.Code ?? null, ImageUrl: shown.ImageUrl ?? null, Amount: shown.Amount ?? null }))
-      }))
+      Rewards: this.mapGoalBrackets(wire.Rewards),
+      Checkpoints: (wire.Checkpoints ?? []).map(c => ({ ...c, Label: c.Label ?? null, Rewards: this.mapGoalBrackets(c.Rewards) }))
     };
+  }
+
+  private mapGoalBrackets(wire: CommunityGoalBracket[] | null | undefined): CommunityGoalBracket[] {
+    return (wire ?? []).map(bracket => ({
+      ...bracket,
+      Label: bracket.Label ?? null,
+      MaxPlace: bracket.MaxPlace ?? null,
+      MaxPercentile: bracket.MaxPercentile ?? null,
+      AnyContribution: bracket.AnyContribution ?? false,
+      Display: (bracket.Display ?? []).map(shown => ({
+        ...shown, Code: shown.Code ?? null, ImageUrl: shown.ImageUrl ?? null, Amount: shown.Amount ?? null, IsShard: shown.IsShard === true
+      }))
+    }));
   }
 
   private async throwCommunityGoalError(response: Response, fallback: string): Promise<never> {
