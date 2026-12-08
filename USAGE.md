@@ -3376,7 +3376,9 @@ public async GetCommunityGoalById(goalId: string): Promise<CommunityGoalState>
 - `Me` (`CommunityGoalMe | null`) - `null` before sign-in.
 - `PollAfterSeconds` (`number`) - Poll the live value no more often than this.
 
-**CommunityGoal Properties:** `GoalId`, `Number` (1, 2, 3… within the chain), `Name`, `Status` (`'Open' | 'Closed' | 'Settled'`), `TargetValue`, `CurrentValue` (may pass the target: late attempts still count), `Progress` (0..1), `MilestonesPassed`, `OpenedAt`, `ClosedAt`, `ContributorCount`, `StrikeCount` (completed strikes, every player's), `ClosedBy` (who landed the hit that reached the target: `Name`, `AvatarUrl`, `Accepted`, `IsMe`; `null` while open or when the goal was closed by hand), `PayloadJson` (your game's data, a JSON string), `NextGoalId` (set once the goal is no longer open and the next one exists) and `Rewards` (the reward brackets, see below).
+**CommunityGoal Properties:** `GoalId`, `Number` (1, 2, 3… within the chain), `Name`, `Status` (`'Open' | 'Closed' | 'Settled'`), `TargetValue`, `CurrentValue` (may pass the target: late attempts still count), `Progress` (0..1), `MilestonesPassed`, `OpenedAt`, `ClosedAt`, `ContributorCount`, `StrikeCount` (completed strikes, every player's), `ClosedBy` (who landed the hit that reached the target: `Name`, `AvatarUrl`, `Accepted`, `IsMe`; `null` while open or when the goal was closed by hand), `PayloadJson` (your game's data, a JSON string), `NextGoalId` (set once the goal is no longer open and the next one exists), `Rewards` (the reward brackets, see below) and `Checkpoints`.
+
+**CommunityGoalCheckpoint Properties** (`Checkpoints`, ascending; empty when the goal has none): `At` (the goal value that reaches it), `Label` (e.g. `'250K'`; may be `null`), `Reached`, `Left` (how much is still missing, `0` once reached) and `Rewards` (brackets, same shape as below). Each checkpoint pays once, when the goal's value first reaches `At`: the players are ranked by their score at that moment and each gets the first bracket that matches. The goal keeps running after a checkpoint.
 
 **CommunityGoalBracket Properties:** `Name` (the key `Me.Bracket` names), `Label` (what to show, e.g. `'#1'` or `'TOP 10%'`; may be `null`), exactly one of `MaxPlace` (final places 1..MaxPlace), `MaxPercentile` (final place × 100 / contributors at most this) or `AnyContribution` (everyone who contributed), and `Display` (what the bracket pays, as configured for display: `Name`, `Code` (your game's own key for the entry, such as an item key or a key for a random pool; recognise entries by it, not by `Name`), `ImageUrl`, `Amount`). The actual items are drawn when the goal settles.
 
@@ -4270,6 +4272,31 @@ Returns a copy of what the current run has collected so far, by reward key. Usef
 ```typescript
 public GetCurrentSessionCollected_Client(): Record<string, number>
 ```
+
+---
+
+### `RecordStat_Client` / `SetStat_Client` / `GetCurrentSessionStats_Client`
+
+The current run's stats, such as blocks broken, enemies killed or coins collected, by your game's own keys. They are sent with the result by `EndRoomSP` and `ResultTournament_Client`, also when the run was lost. A community goal set up to count runs adds the stat it names (for example `blocksBroken`) from every run that counts, with no goal attempt of its own.
+
+**Signatures:**
+```typescript
+public RecordStat_Client(key: string, amount = 1): void
+public SetStat_Client(key: string, value: number): void
+public GetCurrentSessionStats_Client(): Record<string, number>
+```
+
+**Usage:**
+```typescript
+this.funtico.sdk.RecordStat_Client('blocksBroken');      // one more block
+this.funtico.sdk.RecordStat_Client('enemiesKilled', 3);
+this.funtico.sdk.SetStat_Client('coinsCollected', 120); // your own total
+await this.funtico.sdk.EndRoomSP(eventId, sessionId, score, userId);
+```
+
+**Notes:**
+- Whole numbers only: `RecordStat_Client` takes 1 or more, `SetStat_Client` takes 0 or more. Anything else logs an error and is ignored.
+- A delivered result resets the stats; a failed one keeps them for the retry. They are not saved with session checkpoints: after a reconnect, restore them with `SetStat_Client`.
 
 ---
 
